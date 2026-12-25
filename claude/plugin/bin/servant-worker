@@ -561,11 +561,16 @@ def zsh_input(pane):
 
 
 def prune():
-    """Remove what a killed zsh and old sessions left in the state directory."""
+    """Remove what a killed zsh and old sessions left in the state directory. A directory that
+    SERVANT_CONTEXT_DIR names may hold files of others: that one is left alone."""
     procs, old = processes(), time.time() - KEEP_DAYS * 86400
-    for path in [p for p in LINES.glob("*") if p.name not in procs] + list(CONTEXT.glob("*")):
+    for path in LINES.glob("*"):
+        if path.name not in procs:
+            with contextlib.suppress(OSError):
+                path.unlink()
+    for path in (STATE / "context").glob("*") if CONTEXT == STATE / "context" else ():
         with contextlib.suppress(OSError):
-            if path.parent == LINES or path.stat().st_mtime < old:
+            if path.stat().st_mtime < old:
                 path.unlink()
 
 

@@ -193,13 +193,27 @@ class Worker(unittest.TestCase):
         run("restore")
         self.assertEqual(self.worker("a")["state"], "zsh")
 
-    def test_a_killed_zsh_leaves_a_file_that_watch_removes(self):
+    def test_watch_removes_only_its_own_old_files(self):
         self.new()
-        (self.state / "zle" / "999999").write_text("3\n")
-        p = subprocess.Popen([str(WORKER), "watch", "--interval", "0.2"], env=self.env, stdout=subprocess.DEVNULL)
-        self.addCleanup(p.wait)
-        self.addCleanup(p.kill)
-        self.until(lambda: not (self.state / "zle" / "999999").exists())
+        dead, own, other = self.state / "zle/999999", self.state / "context/old", self.dir / "other/old"
+        for path in (dead, own, other):
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("3\n")
+            os.utime(path, (0, 0))
+
+        def watch(done):
+            p = subprocess.Popen([str(WORKER), "watch", "--interval", "0.2"], env=self.env, stdout=subprocess.DEVNULL)
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+            self.until(lambda: not done.exists())
+            time.sleep(0.5)
+            p.kill()
+            p.wait()
+        self.env["SERVANT_CONTEXT_DIR"] = str(other.parent)
+        watch(dead)
+        self.assertTrue(other.exists() and own.exists())
+        del self.env["SERVANT_CONTEXT_DIR"]
+        watch(own)
         self.assertTrue(list((self.state / "zle").iterdir()))
 
 
