@@ -31,6 +31,8 @@ class Worker(unittest.TestCase):
         # Not the shim of a version manager, which needs the real HOME.
         (self.dir / "bin/python3").symlink_to(sys.executable)
         (self.dir / ".zshrc").write_text(ZSHRC)
+        # Else /etc/zsh/zshrc of Ubuntu runs compinit, which waits for a key when a directory is writable for others.
+        (self.dir / ".zshenv").write_text("skip_global_compinit=1\n")
         keep = {k: v for k, v in os.environ.items() if k in ("LANG", "LC_ALL", "LC_CTYPE", "TERM")}
         self.env = {"LANG": "en_US.UTF-8", "TERM": "xterm-256color", **keep, "HOME": str(self.dir), "ZDOTDIR": str(self.dir),
                     "PATH": f"{self.dir}/bin:{os.environ['PATH']}", "SHELL": shutil.which("zsh"), "SERVANT_STATE_DIR": str(self.state), "CLAUDE_CONFIG_DIR": str(self.dir / "claude")}
