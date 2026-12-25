@@ -1,0 +1,7 @@
+{
+  "name": "servant",
+  "version": "0.1.0",
+  "description": "Commands of the servant session. The servant function of the zsh plugin loads it, for that session only.",
+  "repository": "https://github.com/ktrysmt/servant",
+  "license": "MIT"
+}

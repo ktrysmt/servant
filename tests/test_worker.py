@@ -1,0 +1,218 @@
+"""servant-worker with a tmux server, a zsh and a fake claude of its own. No model runs."""
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKER = ROOT / "claude/plugin/bin/servant-worker"
+# A prompt that no pattern would find: two lines, a right prompt, no "$" or "%".
+ZSHRC = f"""
+PATH={ROOT}/tests/fake:$HOME/bin:$PATH
+PROMPT=$'%F{{blue}}%1~%f on main\\n> '
+RPROMPT='12:00'
+source {ROOT}/servant.plugin.zsh
+"""
+
+
+class Worker(unittest.TestCase):
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="servant-", dir="/tmp")).resolve()  # short: it holds a socket
+        self.addCleanup(self.clean)
+        self.state = self.dir / "state"
+        (self.dir / "work").mkdir()
+        (self.dir / "bin").mkdir()
+        # Not the shim of a version manager, which needs the real HOME.
+        (self.dir / "bin/python3").symlink_to(sys.executable)
+        (self.dir / ".zshrc").write_text(ZSHRC)
+        keep = {k: v for k, v in os.environ.items() if k in ("LANG", "LC_ALL", "LC_CTYPE", "TERM")}
+        self.env = {"LANG": "en_US.UTF-8", "TERM": "xterm-256color", **keep, "HOME": str(self.dir), "ZDOTDIR": str(self.dir),
+                    "PATH": f"{self.dir}/bin:{os.environ['PATH']}", "SHELL": shutil.which("zsh"), "SERVANT_STATE_DIR": str(self.state), "CLAUDE_CONFIG_DIR": str(self.dir / "claude")}
+        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "my work", "-x", "120", "-y", "40", "-n", "home", "-c", str(self.dir))
+        self.addCleanup(self.tmux, "kill-server")
+        pid, pane = self.tmux("display-message", "-p", "#{pid} #{pane_id}").split()
+        self.env.update(TMUX=f"{self.dir}/s,{pid},0", TMUX_PANE=pane)
+
+    def clean(self):
+        """After the end of tmux: a zsh writes its history, and `deliver` looks once more."""
+        time.sleep(0.5)
+        if (lock := self.state / "deliver.lock").exists():
+            with open(lock) as f:
+                fcntl.flock(f, fcntl.LOCK_SH)
+        shutil.rmtree(self.dir)
+
+    def tmux(self, *args):
+        p = subprocess.run(["tmux", "-S", f"{self.dir}/s", *args], env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return p.stdout.strip()
+
+    def w(self, *args, text="", code=0):
+        p = subprocess.run([str(WORKER), *args], input=text, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, code, f"{args}: {p.stdout}{p.stderr}")
+        return p.stdout + p.stderr
+
+    def worker(self, name):
+        return next(x for x in json.loads(self.w("list", "--json", "--all")) if x["name"] == name)
+
+    def until(self, check, seconds=40):
+        end = time.monotonic() + seconds
+        while not (ok := check()):
+            self.assertLess(time.monotonic(), end, "timed out; the log of deliver: "
+                            + ((self.state / "deliver.log").read_text() if (self.state / "deliver.log").exists() else "none"))
+            time.sleep(0.2)
+        return ok
+
+    def new(self, name="a", *more, text=""):
+        return self.w("new", name, "--dir", str(self.dir / "work"), "--purpose", "test", *more, text=text)
+
+    def test_servant_starts_once(self):
+        type_in = lambda pane, text: self.tmux("send-keys", "-t", pane, text, "Enter")
+        home, sessions = self.env["TMUX_PANE"], self.dir / "claude/sessions"
+        time.sleep(1)
+        # The servant of another tmux server has a pane with the same ID.
+        sessions.mkdir(parents=True)
+        (sessions / f"{os.getpid()}.json").write_text(json.dumps({"kind": "interactive", "name": "servant", "tmux": f"0:@0.{home}"}))
+        self.assertEqual(self.w("session"), "")
+        type_in(home, "servant --model some")
+        self.until(lambda: self.w("session") == f"{home}\n")
+        started = next(s for f in sessions.iterdir() if "argv" in (s := json.loads(f.read_text())))
+        self.assertEqual(started["argv"], ["--model", "some", "--name", "servant", "--settings", f"{ROOT}/claude/settings.json",
+                                           "--plugin-dir", f"{ROOT}/claude/plugin", "/servant:start"])
+        self.assertEqual(started["cwd"], str(self.state))
+        self.assertIn("SERVANT", self.tmux("list-windows", "-F", "#W"))
+        other = self.tmux("new-window", "-d", "-P", "-F", "#{pane_id}")
+        time.sleep(1)
+        type_in(other, "servant --model some")
+        self.until(lambda: "--model not applied" in self.tmux("capture-pane", "-p", "-t", other))
+
+    def test_zsh_takes_a_command_and_reports_its_status(self):
+        self.assertIn("1:a (w1) created", self.new())
+        self.w("send", "a", "--to", "zsh", text="echo 'x  y' $((40 + 2)); (exit 3)")
+        last = self.until(lambda: self.tmux("show-options", "-pqv", "-t", self.worker("a")["pane"], "@servant-last"))
+        self.assertTrue(last.endswith("(exit3) 3"), last)
+        self.assertIn("x  y 42", self.w("read", "a"))
+
+    def test_long_and_multi_line_text_reaches_zsh(self):
+        self.new()
+        self.w("send", "a", "--to", "zsh", text=f"echo {'y' * 300} | wc -c")
+        self.until(lambda: "301" in self.w("read", "a"))
+        self.w("send", "a", "--to", "zsh", text="echo 日本語\necho second")
+        self.until(lambda: "\nsecond" in self.w("read", "a"))
+
+    def test_unsent_text_and_running_commands_are_left_alone(self):
+        self.new()
+        pane = self.worker("a")["pane"]
+        self.tmux("send-keys", "-t", pane, "-l", "rm -i draft")
+        time.sleep(0.5)
+        self.assertIn("unsent text in the input line: 11 characters", self.w("send", "a", "--to", "zsh", text="ls", code=5))
+        self.tmux("send-keys", "-t", pane, "C-u")
+        time.sleep(0.5)
+        self.w("send", "a", "--to", "zsh", text="sleep 30")
+        time.sleep(0.5)
+        self.assertIn("sleep is running there", self.w("send", "a", "--to", "zsh", text="ls", code=5))
+
+    def test_zsh_without_the_plugin_is_refused(self):
+        self.tmux("new-window", "-d", "-n", "bare", "zsh -f")
+        time.sleep(1)
+        out = self.w("send", ":1", "--to", "zsh", "--adopt", "p", text="ls", code=5)
+        self.assertIn("has not loaded servant.plugin.zsh", out)
+        self.assertEqual(self.w("list"), "no workers\n")
+
+    def test_what_the_user_typed_holds_a_send_back(self):
+        self.new()
+        self.tmux("send-keys", "-t", self.worker("a")["pane"], "true", "Enter")
+        time.sleep(1.5)
+        self.assertIn("the user has typed here", self.w("send", "a", "--to", "zsh", text="ls", code=6))
+        self.w("send", "a", "--to", "zsh", "--after-user-input", text="ls")
+
+    def test_window_numbers_mean_the_session_of_the_servant(self):
+        self.tmux("new-session", "-d", "-s", "0", "-n", "other")
+        self.tmux("new-window", "-d", "-t", "my work:", "-n", "mine")
+        time.sleep(1.5)
+        self.assertIn("1:mine, a window of the user: zsh", self.w("read", ":1"))
+        self.tmux("rename-session", "-t", "my work", "renamed")
+        self.assertIn("1:mine, a window of the user: zsh", self.w("read", ":1"))
+        self.assertIn("the servant's own window", self.w("read", ":0", code=2))
+
+    def test_closing_the_window_ends_the_record(self):
+        self.new()
+        self.w("queue", "a", "--to", "zsh", text="ls")
+        self.tmux("kill-window", "-t", self.worker("a")["pane"])
+        self.assertEqual(self.w("list"), "no workers\n")
+        self.assertIn("never sent, dropped: order 1 for zsh: ls", self.w("watch", "--interval", "0.2"))
+
+    def test_claude_answers_and_clear_keeps_the_answer(self):
+        self.new("a", "--claude", text="first\nsecond line")
+        self.until(lambda: self.worker("a")["state"] == "claude idle")
+        self.assertIn("answer to: first\nsecond line", self.w("answer", "a"))
+        self.w("queue", "a", "--to", "claude", "--clear", text="next work")
+        self.w("send", "a", "--queued")
+        self.until(lambda: "answer to: next work" in self.w("answer", "a"))
+        self.assertIn("answer to: first", self.w("answer", "--stored", "1"))
+
+    def test_next_goes_out_by_itself(self):
+        """Also to a claude that nothing was said to, without any record of its context."""
+        self.new()
+        self.w("send", "a", "--to", "claude", "--start")
+        said = json.loads(self.w("next", text=json.dumps({"command_args": "%1 do 'this' $HOME"})))
+        self.assertIn("order 1 is registered for 1:a (w1)", said["hookSpecificOutput"]["additionalContext"])
+        self.until(lambda: not self.worker("a")["orders"] and self.worker("a")["state"] == "claude idle")
+        self.assertIn("answer to: do 'this' $HOME", self.w("answer", "a"))
+
+    def test_a_full_context_is_handed_off(self):
+        self.new("a", "--claude", text="long work")
+        self.until(lambda: self.worker("a")["state"] == "claude idle")
+        status = json.dumps({"session_id": self.worker("a")["claude_session"],
+                             "context_window": {"used_percentage": 55, "total_input_tokens": 110000}})
+        p = subprocess.run([ROOT / "bin/servant-context"], input=status, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual((p.stdout, p.stderr), (status, ""))
+        self.assertIn("the context is 55% full", self.w("send", "a", "--to", "claude", text="go on"))
+        self.until(lambda: not self.worker("a")["orders"], 60)
+        self.until(lambda: "answer to: go on" in self.w("answer", "a"))
+        self.assertEqual(len(list((self.state / "handoffs").glob("*.md"))), 1)
+        self.assertIn("answer to: long work", self.w("answer", "--stored", "1"))
+
+    def test_the_mark_comes_back_with_a_new_tmux_server(self):
+        self.new()
+        saved = self.dir / "saved"
+        saved.write_text("window\tx\n")
+        run = lambda *a: subprocess.run([ROOT / "bin/servant-resurrect", *a, saved], env=self.env, check=True, timeout=10)
+        run("save")
+        self.tmux("kill-server")
+        time.sleep(0.5)
+        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "my work", "-n", "home", "-c", str(self.dir))
+        self.tmux("new-window", "-d", "-n", "zsh", "-c", str(self.dir / "work"))
+        time.sleep(1)
+        self.assertEqual(self.worker("a")["state"], "no window")
+        run("restore")
+        self.assertEqual(self.worker("a")["state"], "zsh")
+
+    def test_a_killed_zsh_leaves_a_file_that_watch_removes(self):
+        self.new()
+        (self.state / "zle" / "999999").write_text("3\n")
+        p = subprocess.Popen([str(WORKER), "watch", "--interval", "0.2"], env=self.env, stdout=subprocess.DEVNULL)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.until(lambda: not (self.state / "zle" / "999999").exists())
+        self.assertTrue(list((self.state / "zle").iterdir()))
+
+
+class Instructions(unittest.TestCase):
+    def test_prints_the_file_of_the_user(self):
+        with tempfile.TemporaryDirectory() as d:
+            env = {**os.environ, "XDG_CONFIG_HOME": d}
+            run = lambda: subprocess.run([str(WORKER), "instructions"], env=env, capture_output=True, text=True, timeout=10).stdout
+            self.assertEqual(run(), "None.\n")
+            (Path(d) / "servant").mkdir()
+            (Path(d) / "servant/instructions.md").write_text("Report in French.\n")
+            self.assertEqual(run(), "Report in French.\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

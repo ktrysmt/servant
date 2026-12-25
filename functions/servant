@@ -1,0 +1,59 @@
+# servant [--model <model>] | servant list [--all] | servant help
+#
+# Starts the servant in the current tmux pane, or jumps to the one that is running.
+# --model reaches only this session, not the claude in the other windows:
+# https://code.claude.com/docs/en/model-config
+
+emulate -L zsh
+local worker=$_servant_root/claude/plugin/bin/servant-worker
+local usage='usage: servant [--model <model>] | servant list [--all] | servant help'
+local -a model
+local need
+
+case ${1:-start} in
+  start | --model)
+    if [[ $1 == --model ]]; then
+      [[ $# -eq 2 && -n $2 ]] || { print -ru2 -- $usage; return 2 }
+      model=(--model $2)
+    elif (( $# > 1 )); then
+      print -ru2 -- $usage
+      return 2
+    fi
+    ;;
+  list)
+    $worker "$@"
+    return
+    ;;
+  help | -h | --help)
+    print -r -- $usage
+    return
+    ;;
+  *)
+    print -ru2 -- $usage
+    return 2
+    ;;
+esac
+
+for need in claude tmux python3; do
+  (( $+commands[$need] )) || { print -ru2 -- "servant: $need is not on PATH"; return 1 }
+done
+[[ -n $TMUX && -n $TMUX_PANE ]] || { print -ru2 -- 'servant: run it inside tmux'; return 1 }
+
+local running
+running=$($worker session) || return 1
+if [[ -n $running ]]; then
+  if (( $#model )); then
+    print -ru2 -- "servant: already running in $running, --model not applied: /exit it first, or run /model there and press s"
+    return 1
+  fi
+  print -r -- "servant: already running in $running"
+  command tmux switch-client -t $running
+  return
+fi
+
+local dir=${SERVANT_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/servant}
+command mkdir -p -m 700 -- $dir || return 1
+command tmux set-option -w -t $TMUX_PANE @manual-rename 1 \; rename-window -t $TMUX_PANE SERVANT
+( builtin cd -q -- $dir && command claude $model --name servant \
+    --settings $_servant_root/claude/settings.json \
+    --plugin-dir $_servant_root/claude/plugin /servant:start )

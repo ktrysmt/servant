@@ -1,0 +1,37 @@
+#!/bin/sh
+# Carry the mark of a worker pane (@servant-id) across a tmux-resurrect save and restore,
+# which keeps no user options. In tmux.conf:
+#
+#   set -g @resurrect-hook-post-save-layout '<dir>/bin/servant-resurrect save'
+#   set -g @resurrect-hook-post-restore-all '<dir>/bin/servant-resurrect restore "$(last_resurrect_file)"'
+
+file="$2"
+[ -f "$file" ] || exit 1
+tab="$(printf '\t')"
+
+case "$1" in
+  save)
+    # tmux-resurrect ignores line types it does not know.
+    tmux list-panes -a -f '#{@servant-id}' \
+      -F "servant_worker${tab}#{pid}${tab}#{session_name}${tab}#{window_index}.#{pane_index}${tab}#{@servant-id}${tab}:#{pane_current_path}${tab}:#{window_name}" >>"$file"
+    ;;
+  restore)
+    # The mark lets the servant type into the pane, so set it only on a pane that must be
+    # the saved one: in a new tmux server (in the old one the live panes still have their
+    # marks and the indexes have moved), in the same directory, with the ID not in use.
+    grep "^servant_worker${tab}" "$file" | while IFS="$tab" read -r _ pid session index id dir name; do
+      target="=${session}:${index}"
+      [ "$(tmux display-message -p '#{pid}')" != "$pid" ] || continue
+      [ "$(tmux display-message -p -t "$target" '#{pane_current_path}' 2>/dev/null)" = "${dir#:}" ] || continue
+      ! tmux list-panes -a -F '#{@servant-id}' | grep -qx "$id" || continue
+      tmux set-option -p -t "$target" @servant-id "$id" \; \
+        set-option -w -t "$target" @servant-window 1 \; \
+        set-option -w -t "$target" @manual-rename 1
+      [ -z "${name#:}" ] || tmux rename-window -t "$target" -- "${name#:}"
+    done
+    ;;
+  *)
+    echo "usage: ${0##*/} save|restore <resurrect state file>" >&2
+    exit 1
+    ;;
+esac

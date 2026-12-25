@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""The parts of Claude Code that servant-worker relies on, without a model: the input box, the
+session file, the transcript, /clear, /exit. The answer to a text is "answer to: <text>"."""
+import json
+import os
+import re
+import sys
+import termios
+import time
+import tty
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+CONFIG = Path(os.environ["CLAUDE_CONFIG_DIR"])
+FILE = CONFIG / "sessions" / f"{os.getpid()}.json"
+session = str(uuid.uuid4())
+name = sys.argv[sys.argv.index("--name") + 1] if "--name" in sys.argv else "x"
+
+
+def status(value):
+    FILE.parent.mkdir(parents=True, exist_ok=True)
+    FILE.write_text(json.dumps({"sessionId": session, "status": value, "cwd": os.getcwd(), "kind": "interactive",
+                                "name": name, "tmux": "0:@0." + os.environ["TMUX_PANE"], "argv": sys.argv[1:],
+                                "statusUpdatedAt": time.time() * 1000}))
+
+
+def record(**fields):
+    path = CONFIG / "projects" / "p" / f"{session}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a") as f:
+        f.write(json.dumps({"timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), **fields}) + "\n")
+
+
+def draw(text):
+    rule = "─" * 40
+    sys.stdout.write(f"\x1b[2J\x1b[H{rule}\r\n❯ " + text.replace("\n", "\r\n  ") + f"\r\n{rule}\r\n")
+    sys.stdout.flush()
+
+
+def submit(text):
+    global session
+    if text == "/exit":
+        return False
+    if text == "/clear":
+        session = str(uuid.uuid4())
+        status("idle")
+        return True
+    record(type="user", origin={"kind": "human"}, message={"content": text})
+    status("busy")
+    time.sleep(0.5)
+    if path := re.search(r"Write that file with one Write call: (\S+)\. ", text):
+        Path(path[1]).write_text("the handoff\n")
+    record(type="assistant", message={"id": str(uuid.uuid4()), "stop_reason": "end_turn",
+                                      "content": [{"type": "text", "text": f"answer to: {text}"}]})
+    status("idle")
+    return True
+
+
+old, text, pasting, going = termios.tcgetattr(0), "", False, True
+tty.setraw(0)
+try:
+    sys.stdout.write("\x1b[?2004h")
+    status("idle")
+    draw(text)
+    while going:
+        data = os.read(0, 65536).decode()
+        for part in re.findall(r"\x1b\[20[01]~|\r|[^\r\x1b]+|\x1b", data):
+            if part in ("\x1b[200~", "\x1b[201~"):
+                pasting = part == "\x1b[200~"
+            elif part == "\r" and not pasting:
+                sent, text = text, ""
+                draw(text)
+                going = submit(sent)
+            else:
+                text += part.replace("\r", "\n")
+        draw(text)
+finally:
+    FILE.unlink()
+    termios.tcsetattr(0, termios.TCSADRAIN, old)
+    sys.stdout.write("\x1b[?2004l\x1b[2J\x1b[H")

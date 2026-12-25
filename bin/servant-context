@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Record how full the context window is, for the handoff of servant-worker.
+
+Claude Code gives the percentage only to the status line. Put this in front of your own
+status line command, which gets the same input:
+
+  "statusLine": {"type": "command", "command": "<dir>/bin/servant-context | <your command>"}
+
+Writes "<percent> <tokens>" to <state dir>/context/<session ID>. Never fails: the status
+line must not break because of it.
+"""
+import contextlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+
+def record(data):
+    status = json.loads(data)
+    session, window = status["session_id"], status["context_window"]
+    percent = window.get("used_percentage")
+    if percent is None or not re.fullmatch(r"[A-Za-z0-9_-]+", session):
+        return
+    state = os.environ.get("SERVANT_STATE_DIR") or Path(
+        os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "servant"
+    path = Path(os.environ.get("SERVANT_CONTEXT_DIR") or Path(state) / "context") / session
+    text = f"{percent} {window.get('total_input_tokens') or 0}\n"
+    with contextlib.suppress(OSError):
+        if path.read_text() == text:
+            return
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    new = path.with_name(f"{session}.{os.getpid()}.tmp")
+    new.write_text(text)
+    new.replace(path)
+
+
+if __name__ == "__main__":
+    given = sys.stdin.buffer.read()
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        record(given)
+    if not sys.stdout.isatty():
+        with contextlib.suppress(BrokenPipeError):
+            sys.stdout.buffer.write(given)
+            sys.stdout.flush()
