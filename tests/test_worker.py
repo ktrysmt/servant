@@ -31,6 +31,8 @@ class Worker(unittest.TestCase):
         # Not the shim of a version manager, which needs the real HOME.
         (self.dir / "bin/python3").symlink_to(sys.executable)
         (self.dir / ".zshrc").write_text(ZSHRC)
+        # Else /etc/zsh/zshrc of Ubuntu runs compinit, which waits for a key when a directory is writable for others.
+        (self.dir / ".zshenv").write_text("skip_global_compinit=1\n")
         keep = {k: v for k, v in os.environ.items() if k in ("LANG", "LC_ALL", "LC_CTYPE", "TERM")}
         self.env = {"LANG": "en_US.UTF-8", "TERM": "xterm-256color", **keep, "HOME": str(self.dir), "ZDOTDIR": str(self.dir),
                     "PATH": f"{self.dir}/bin:{os.environ['PATH']}", "SHELL": shutil.which("zsh"), "SERVANT_STATE_DIR": str(self.state), "CLAUDE_CONFIG_DIR": str(self.dir / "claude")}
@@ -193,13 +195,27 @@ class Worker(unittest.TestCase):
         run("restore")
         self.assertEqual(self.worker("a")["state"], "zsh")
 
-    def test_a_killed_zsh_leaves_a_file_that_watch_removes(self):
+    def test_watch_removes_only_its_own_old_files(self):
         self.new()
-        (self.state / "zle" / "999999").write_text("3\n")
-        p = subprocess.Popen([str(WORKER), "watch", "--interval", "0.2"], env=self.env, stdout=subprocess.DEVNULL)
-        self.addCleanup(p.wait)
-        self.addCleanup(p.kill)
-        self.until(lambda: not (self.state / "zle" / "999999").exists())
+        dead, own, other = self.state / "zle/999999", self.state / "context/old", self.dir / "other/old"
+        for path in (dead, own, other):
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("3\n")
+            os.utime(path, (0, 0))
+
+        def watch(done):
+            p = subprocess.Popen([str(WORKER), "watch", "--interval", "0.2"], env=self.env, stdout=subprocess.DEVNULL)
+            self.addCleanup(p.wait)
+            self.addCleanup(p.kill)
+            self.until(lambda: not done.exists())
+            time.sleep(0.5)
+            p.kill()
+            p.wait()
+        self.env["SERVANT_CONTEXT_DIR"] = str(other.parent)
+        watch(dead)
+        self.assertTrue(other.exists() and own.exists())
+        del self.env["SERVANT_CONTEXT_DIR"]
+        watch(own)
         self.assertTrue(list((self.state / "zle").iterdir()))
 
 
