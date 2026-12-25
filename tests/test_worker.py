@@ -165,7 +165,44 @@ class Worker(unittest.TestCase):
         said = json.loads(self.w("next", text=json.dumps({"command_args": "%1 do 'this' $HOME"})))
         self.assertIn("order 1 is registered for 1:a (w1)", said["hookSpecificOutput"]["additionalContext"])
         self.until(lambda: not self.worker("a")["orders"] and self.worker("a")["state"] == "claude idle")
-        self.assertIn("answer to: do 'this' $HOME", self.w("answer", "a"))
+        self.assertTrue(self.w("answer", "a").rstrip().endswith("answer to: do 'this' $HOME"))  # nothing was said to the servant
+
+    def said_to_the_servant(self, *talk):
+        """A conversation of the servant: (type, text) of each record. Return what the hook gets of it."""
+        path = self.dir / "claude/projects/s/the-servant.jsonl"
+        path.parent.mkdir(parents=True)
+        path.write_text("".join(json.dumps(
+            {"type": "user", "origin": {"kind": "human"}, "message": {"content": text}} if who == "user" else
+            {"type": "assistant", "message": {"id": str(n), "stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}})
+            + "\n" for n, (who, text) in enumerate(talk)))
+        return {"session_id": "the-servant"}
+
+    def test_next_brings_what_was_said_to_the_servant(self):
+        given_by = self.said_to_the_servant(
+            ("user", "an old matter"), ("servant", "an old answer"), ("user", "look at it"), ("servant", "1. Fix it? 2. Test it?"),
+            ("user", "/servant:next %9 1. ok"), ("servant", "registered"), ("user", "/servant:next %1 2. no"))
+        self.new("a", "--claude", text="first")
+        self.until(lambda: self.worker("a")["state"] == "claude idle")
+        self.assertIn("A copy of what was said here", self.w("next", text=json.dumps({"command_args": "%1 2. no", **given_by})))
+        self.until(lambda: not self.worker("a")["orders"] and self.worker("a")["state"] == "claude idle")
+        [copy] = (self.state / "requests").glob("*-next-1.md")
+        self.assertIn(f"answer to: 2. no\n\n[Added by the servant. The user's words end above this line.] What was said to the servant "
+                      f"before this request is in {copy}.", self.w("answer", "a"))
+        text = copy.read_text()
+        self.assertIn("<user>\nlook at it\n</user>\n\n<servant>\n1. Fix it? 2. Test it?\n</servant>", text)
+        self.assertIn("<user>\n/servant:next %9 1. ok\n</user>\n\n<servant>\nregistered\n</servant>\n\nWhat was said before", text)
+        self.assertNotIn("old", text)
+        self.assertEqual(copy.stat().st_mode & 0o777, 0o600)
+
+    def test_next_sends_a_command_as_it_is(self):
+        given_by = self.said_to_the_servant(("user", "the word is blue"), ("servant", "blue" * 6000))
+        self.new()
+        self.w("next", text=json.dumps({"command_args": "%1 /greet that word", **given_by}))
+        self.until(lambda: not self.worker("a")["orders"] and self.worker("a")["state"] == "claude idle")
+        self.assertTrue(self.w("answer", "a").rstrip().endswith("answer to: /greet that word"))
+        [copy] = (self.state / "requests").glob("*.md")
+        self.assertIn("characters before this are left out", copy.read_text())
+        self.assertLess(len(copy.read_text()), 21500)
 
     def test_a_full_context_is_handed_off(self):
         self.new("a", "--claude", text="long work")
