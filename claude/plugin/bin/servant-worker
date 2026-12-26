@@ -57,7 +57,7 @@ HANDOFFS = Path(os.environ.get("SERVANT_HANDOFF_DIR") or STATE / "handoffs")
 CONTEXT = Path(os.environ.get("SERVANT_CONTEXT_DIR") or STATE / "context")  # written by bin/servant-context
 LINES = STATE / "zle"  # written by servant.plugin.zsh: characters in the input line of each zsh
 INSTRUCTIONS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "servant" / "instructions.md"
-NAME_WIDTH = 12
+NAME_WIDTH = 16  # a short name of 3, the slash, and 12 for the work
 SEP = "\x1f"
 NOT_READY, USER_TYPED, UNSURE = 5, 6, 7
 SENT = "sent to zsh"
@@ -289,8 +289,11 @@ def width(s):
 
 
 def check_name(name):
-    if not name or name != name.strip():
-        die("name is empty or has surrounding spaces", 2)
+    if not name:
+        die("name is empty", 2)
+    # A space would end the name in `%6:<name> <prompt>` of /servant:next, and in an unquoted argument.
+    if any(c.isspace() for c in name):
+        die(f"name has a space, join its words with '-': {name!r}", 2)
     # '#' starts a tmux format, ';' separates tmux commands, and "w12" reads as an ID.
     # A leading ':' or '%' reads as a window number or a pane ID, and so does "6:name".
     if name[0] in "-:%" or NUMBERED.fullmatch(name) or "#" in name or ";" in name or not name.isprintable() or re.fullmatch(r"w\d+", name):
@@ -1874,7 +1877,7 @@ def cmd_session(a):
 
 
 def cmd_instructions(a):
-    """What the user wants of every servant, such as short names of repositories."""
+    """What the user wants of every servant, such as short names of directories."""
     try:
         print(INSTRUCTIONS.read_text().strip() or "None.")
     except FileNotFoundError:

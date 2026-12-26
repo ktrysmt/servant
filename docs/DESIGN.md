@@ -43,7 +43,7 @@ servant が管理するのは、servant が作った window と、利用者が�
 
 ### 番号で window を指定する
 
-利用者は、普段の文に `%2` や `%6:recheck` と書いて window を指定します。`%` に続く数字は、tmux のステータスラインに出る window の番号です。servant は、1 つの質問や命令に 1 回の Bash で対応します。
+利用者は、普段の文に `%2` や `%6:web/recheck` と書いて window を指定します。`%` に続く数字は、tmux のステータスラインに出る window の番号です。servant は、1 つの質問や命令に 1 回の Bash で対応します。
 
 | 利用者の文 | ワーカーの場合 | 手動の window の場合 |
 |---|---|---|
@@ -57,9 +57,9 @@ servant が管理するのは、servant が作った window と、利用者が�
 - `servant-worker` が zsh に `claude` と入力した後で止まったときは、window を台帳に載せたままにします。載せておくと、`servant-worker watch` が `claude` の待機中への変化を報告できます。
 - 台帳に載せる前に利用者が手動の window へ入力した文は、送信を止める理由にしません。利用者は、入力した後で servant に命令しているためです。
 
-tmux と `servant-worker` では、`%2` は pane の ID です。window の番号 2 とは別の window を指すことがあるため、servant は `:2` や `:6:recheck` に書き換えて渡します。書き換え忘れた `%2` には、`servant-worker` が終了コード 2 を返します。pane の ID を使えるのは、1 つの window に複数の pane があるときのように、番号では pane を 1 つに絞れない場合だけです。
+tmux と `servant-worker` では、`%2` は pane の ID です。window の番号 2 とは別の window を指すことがあるため、servant は `:2` や `:6:web/recheck` に書き換えて渡します。書き換え忘れた `%2` には、`servant-worker` が終了コード 2 を返します。pane の ID を使えるのは、1 つの window に複数の pane があるときのように、番号では pane を 1 つに絞れない場合だけです。
 
-利用者が番号を書いてから `servant-worker` が動くまでの間に window が閉じると、番号は別の window を指します。`%6:recheck` のように名前も書いてあれば、`servant-worker` は不一致として止まります。
+利用者が番号を書いてから `servant-worker` が動くまでの間に window が閉じると、番号は別の window を指します。`%6:web/recheck` のように名前も書いてあれば、`servant-worker` は不一致として止まります。
 
 ### ワーカーを利用者に返す
 
@@ -169,14 +169,19 @@ servant はワーカーごとに `w12` のような ID を振ります。ID は�
 
 window の番号は台帳に書きません。tmux の `renumber-windows` が `on` だと、window を閉じたときに番号が変わるためです。番号を送り先に使うのは、利用者が番号を書いた質問や命令に対応する 1 回の実行だけです。
 
-window の名前は、利用者が読むために付けます。
+window の名前は、利用者が読むために付けます。形は `<ディレクトリの略称>/<作業>` です。名前だけで作業の場所が分かるように、略称を必ず先頭に書きます。
 
-| 作業の種類 | 形 | 例 |
+| 作業の種類 | `<作業>` に書くもの | 例 |
 |---|---|---|
-| PR や Issue がある作業 | `番号/略称` | `1773/web` |
-| 番号のない作業 | 短い話題名 | `cfn-guard` |
+| PR や Issue がある作業 | 番号だけ | `web/1773` |
+| 番号のない作業 | 英小文字で 1〜2 語の話題名 | `web/cfn-guard` |
 
-- 長さは半角 12 文字、全角 6 文字までを目安にします。
+- 略称は、作業ディレクトリのパスの最後の名前に付けます。1 つのリポジトリの中で、ディレクトリごとに別の作業をすることがあるため、リポジトリの名前は使いません。
+- 作業ディレクトリが git worktree の最上位なら、元の worktree のディレクトリの名前に略称を付けます。git worktree のディレクトリの名前は、作業ごとに変わるためです。
+- 略称は、利用者が `~/.config/servant/instructions.md` に書いたものを使います。書かれていなければ、4 文字以下のディレクトリの名前はそのまま使います。5 文字以上なら、servant が 3〜4 文字の略称を提案します。`/servant:new` では、servant が略称を選び、作成後に報告します。
+- 長さは半角 16 文字、全角 8 文字までです。超える名前を、`servant-worker` は断ります。略称が 3 文字なら、作業に 12 文字を使えます。
+- 語の間は、空白ではなくハイフンでつなぎます。空白を含む名前を、`servant-worker` の `new`、`restore`、`set --name` は断ります。`/servant:next %6:<名前> <prompt>` では、空白が名前の終わりを示すためです。
+- 利用者が付けた名前は、空白を含んでいても、16 文字を超えていても変えません。`/servant:next` では、空白を含む名前の window を `%6` のように番号だけで指定します。
 - servant は名前と一緒に `@manual-rename` を設定します。`cd` のたびに window の名前を変える hook を利用者が使っているとき、hook が `@manual-rename` を見て改名を控えられるようにするためです。
 - 利用者がワーカーの名前を変えたら、servant は台帳の名前を合わせます。
 - 状態は名前に入れません。
@@ -195,7 +200,7 @@ tmux-resurrect は user option を保存しません。`bin/servant-resurrect` �
 
 | 記録すること | 例 |
 |---|---|
-| ワーカーの ID、名前、ディレクトリ | `w12`、`1773/web` |
+| ワーカーの ID、名前、ディレクトリ | `w12`、`web/1773` |
 | 目的と関連 URL | レビューの対象の PR |
 | Claude Code の session ID | 再開に使う |
 | servant が送った内容と時刻 | 指示文、コマンド |
@@ -261,7 +266,7 @@ servant は、ワーカーへの命令を 1 回の Bash で終えます。Bash �
 - `--start` は、zsh から `claude` を起動し、`claude` が待機中になるのを 20 秒まで待ってから指示文を送ります。`claude` が既に動いていれば、指示文だけを送ります。
 - `--resume` は、台帳にある session ID の会話を、会話を始めたディレクトリで再開します。
 - `--purpose`、`--next`、`--url` の内容は、指示文を送るときに台帳へ書きます。指示文を送れなければ、台帳を変えません。
-- 成功したときの出力は、`6:recheck (w1) sent` のような 1 行です。利用者が書く `%2` と紛れないように、pane の ID は出力しません。`servant-worker watch` が動いていないときだけ、出力に `no watch is running` を加えます。servant が監視の有無を別の Bash で調べずに済むようにするためです。
+- 成功したときの出力は、`6:web/recheck (w1) sent` のような 1 行です。利用者が書く `%2` と紛れないように、pane の ID は出力しません。`servant-worker watch` が動いていないときだけ、出力に `no watch is running` を加えます。servant が監視の有無を別の Bash で調べずに済むようにするためです。
 
 ### 利用者の直接入力
 

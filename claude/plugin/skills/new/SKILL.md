@@ -32,7 +32,7 @@ Name and directory of each open worker now:
 
 ## Choose the rest yourself
 
-- Name: by "Names" in `/servant:start`, and different from every open worker. For a repository
+- Name: by "Names" in `/servant:start`, and different from every open worker. For a directory
   with no known short name, choose one and say so in the report instead of asking first.
 - Purpose and next: one short line each, in the language of the prompt.
 - `--url`: only when the prompt has a URL.

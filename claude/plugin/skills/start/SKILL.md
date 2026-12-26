@@ -76,7 +76,7 @@ themselves".
 ## A window by its number
 
 `%<number>` in the user's messages is the window number in the tmux status line, and
-`%6:recheck` gives number and name. For `W`, write `:6` or `:6:recheck`. `%6` is a pane ID
+`%6:web/recheck` gives number and name. For `W`, write `:6` or `:6:web/recheck`. `%6` is a pane ID
 in `W` and in tmux, usually of another window: never pass it on.
 
 One Bash call per question or order, with nothing before it:
@@ -107,7 +107,7 @@ record purpose and next in the same call, not with `W set` after it. Pass the te
 quoted heredoc, so that the shell changes nothing in it:
 
 ```bash
-servant-worker send 1773/web --to claude --start --next '<text>' <<'EOF'
+servant-worker send web/1773 --to claude --start --next '<text>' <<'EOF'
 <the instruction>
 EOF
 ```
@@ -124,7 +124,7 @@ EOF
 aws-vault, `--profile` is required and must match. The record changes only when the text
 is submitted.
 
-Success prints one line, such as `6:recheck (w1) sent`. When it ends with `no watch is
+Success prints one line, such as `6:web/recheck (w1) sent`. When it ends with `no watch is
 running`, start `W watch`; otherwise one is running, so do not check.
 
 Ask the user before sending, once per operation, when the text tells the worker to push,
@@ -156,7 +156,7 @@ An order that cannot go out yet, because the worker is busy or another order com
 goes into the worker's queue. Never keep it in `next` or only in this conversation:
 
 ```bash
-servant-worker queue 1773/web --to claude [--clear] [--report] <<'EOF'
+servant-worker queue web/1773 --to claude [--clear] [--report] <<'EOF'
 <the instruction>
 EOF
 ```
@@ -178,7 +178,7 @@ EOF
 
 1. `W read` the result. This prints the waiting orders too.
 2. If the order still fits the result, send it, with what to check afterwards as `--next`:
-   `W send 1773/web --queued --next '<text>'`. If it does not, or the user has to decide
+   `W send web/1773 --queued --next '<text>'`. If it does not, or the user has to decide
    something first, leave it in the queue and ask.
 3. Report the result, and which order you sent, in one message.
 
@@ -256,7 +256,7 @@ the line names one, and write at most 5 lines, in this order:
 
 1. The conclusion.
 2. Anything with a deadline, and what the user has to decide.
-3. Where the whole report is: in the window `6:recheck`, or after a `/clear` in the stored
+3. Where the whole report is: in the window `6:web/recheck`, or after a `/clear` in the stored
    answer 3.
 
 Take the summary only from that output. Do not open the files the worker wrote, investigate,
@@ -343,8 +343,8 @@ same one: then use the ID.
 Only an idle claude, and no approval is needed:
 
 ```bash
-servant-worker send 1773/web --to claude <<<'/exit' &&
-servant-worker send 1773/web --to claude --resume </dev/null
+servant-worker send web/1773 --to claude <<<'/exit' &&
+servant-worker send web/1773 --to claude --resume </dev/null
 ```
 
 `--start` and `--resume` accept an empty text and then only start claude. If you have an
@@ -370,12 +370,21 @@ worker themselves, `W release` it.
 
 ## Names
 
-At most 12 columns; a wide character, such as a Japanese one, takes 2.
+`<short directory name>/<work>`, at most 16 columns; a wide character, such as a Japanese one,
+takes 2. The place always comes first, so that windows of one place look alike.
 
-- Work on a pull request or issue: `<number>/<short repository name>`, such as
-  `1773/web`. Take the short name from "The user's own rules". For a repository that has none
-  there, propose one and let the user decide.
-- Other work: a short topic, such as `cfn-guard`.
+- The short name stands for the last part of the worker's directory, not for the repository around
+  it: `~/src/tools/trading` is `trading`, also when the repository is `tools`. Only for the top of a
+  linked git worktree, take the directory of the main worktree, which `git -C <dir> worktree list`
+  prints first: `web-fix-login`, a worktree of `web`, is `web`.
+- Take the short name from "The user's own rules". For a directory that has none there, use its own
+  name when that has at most 4 characters. Otherwise propose one of 3 or 4 letters, and let the user
+  decide.
+- The work is the number alone for a pull request or issue, such as `web/1773`. Otherwise it is a
+  topic of 1 or 2 lower-case words, such as `web/cfn-guard`, that does not repeat the short name.
+- Join words with a hyphen, never with a space: `dot/mac-sleep`. `W new`, `W restore` and
+  `W set --name` refuse a space. A window that the user named may have one: quote its name for `W`,
+  and leave it as it is.
 
 Refer to a worker by its name when you talk to the user, never by its ID or window
 number alone.

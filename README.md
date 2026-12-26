@@ -89,10 +89,10 @@ servant は、`servant-worker` というコマンドを、許可を尋ねずに�
 
 ### servant への追加の指示
 
-`~/.config/servant/instructions.md` に書いた文を、servant は起動時に読みます。リポジトリの略称や、報告の書き方を指定できます。
+`~/.config/servant/instructions.md` に書いた文を、servant は起動時に読みます。window の名前に使うディレクトリの略称や、報告の書き方を指定できます。
 
 ```markdown
-- Short names of repositories: `web` = my-company-website, `api` = my-company-backend
+- Short names of directories: `web` = my-company-website, `api` = my-company-backend
 - Report in Japanese.
 ```
 

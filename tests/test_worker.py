@@ -126,6 +126,40 @@ class Worker(unittest.TestCase):
         self.assertIn("has not loaded servant.plugin.zsh", out)
         self.assertEqual(self.w("list"), "no workers\n")
 
+    def test_names(self):
+        refused = lambda why, *args: self.assertIn(why, self.w(*args, code=2))
+        new = lambda name: ("new", name, "--dir", str(self.dir), "--purpose", "p")
+        self.assertIn("1:web/sixteen-wide (w1) created", self.new("web/sixteen-wide"))
+        self.assertIn("(w2) created", self.new("web/1773"))
+        self.assertIn("(w3) created", self.new("web/全角なら六字"))
+        refused("17 columns wide, the limit is 16", *new("web/seventeen-wid"))
+        refused("18 columns wide, the limit is 16", *new("web/全角だと七文字"))
+        for name in ("web/mac sleep", " web/a", "web/a ", " ", "web/mac\u3000sleep", "web/a\tb"):
+            refused("name has a space, join its words with '-'", *new(name))
+        refused("name has a space", "restore", "1", "web/mac sleep")
+        refused("name has a space", "set", "web/1773", "--name", "web/mac sleep")
+        refused("name is empty", *new(""))
+        self.assertEqual(self.names(), ["home", "web/sixteen-wide", "web/1773", "web/全角なら六字"])
+        self.w("set", ":2:web/1773", "--name", "web/mac-sleep")
+        self.assertIn("web/mac-sleep", self.names())
+
+    def test_a_name_of_the_user_with_a_space_stays(self):
+        self.tmux("new-window", "-d", "-n", "mac sleep of the user")
+        time.sleep(1)
+        self.assertIn("1:mac sleep of the user (w1) adopted", self.w("adopt", "mac sleep of the user", "--purpose", "p"))
+        self.assertIn("1:mac sleep of the user (w1): zsh", self.w("read", ":1:mac sleep of the user"))
+        self.w("set", "mac sleep of the user", "--purpose", "q")
+        said = self.w("next", text=json.dumps({"command_args": "%1:mac sleep of the user do this"}))
+        self.assertIn("window 1 is mac sleep of the user, not mac", said)  # the name ends at the space: nothing is registered
+        self.assertEqual(self.worker("mac sleep of the user")["orders"], [])
+        self.new("web/a")
+        self.tmux("rename-window", "-t", self.worker("web/a")["pane"], "my own name")
+        self.assertEqual(self.worker("my own name")["id"], "w2")
+        self.w("send", "my own name", "--to", "zsh", text="echo $((40 + 2))")
+        self.until(lambda: "\n42" in self.w("read", "my own name"))
+        self.assertIn("order 1 is registered for 2:my own name (w2)", self.w("next", text=json.dumps({"command_args": "%2 do this"})))
+        self.until(lambda: not self.worker("my own name")["orders"] and self.worker("my own name")["state"] == "claude idle")
+
     def test_what_the_user_typed_holds_a_send_back(self):
         self.new()
         self.tmux("send-keys", "-t", self.worker("a")["pane"], "true", "Enter")
