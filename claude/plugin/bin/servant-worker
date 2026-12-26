@@ -2,8 +2,8 @@
 """Create, adopt, list and type into the tmux windows (workers) of the servant session.
 
 A pane is a worker only when it carries @servant-id: `new` marks the pane it creates,
-`adopt` and `send --adopt` mark a pane the user made, `release` removes the mark. Every
-other pane belongs to the user, and no other command here changes it.
+`adopt` and `send --adopt` mark a pane the user made, `release` removes the mark, and `close`
+ends the pane. Every other pane belongs to the user, and no other command here changes it.
 
 A window is named by its worker's ID or name, by :<number> or :<number>:<name> with the
 number in the status line, or by its own name. The number is turned into a pane once per
@@ -13,8 +13,8 @@ A worker whose window the user closes is finished: sync() ends its record, witho
 
 The ledger (servant.db in the state directory) keeps what tmux and Claude Code do
 not know: purpose, URL, next step, orders waiting to be sent, the last answer of every
-conversation that /clear ended, history. The current state is read from tmux, ps and Claude
-Code's session files on every call; the ledger has only what `watch` last saw.
+conversation that /clear or `close` ended, history. The current state is read from tmux, ps
+and Claude Code's session files on every call; the ledger has only what `watch` last saw.
 
 Some orders go out by themselves: `deliver`, a process without a model, types them when the
 worker is ready. They come from /servant:next, whose hook runs `next`, and from `send` to a
@@ -25,10 +25,11 @@ input line is empty, and how the last command of a worker ended. How full a cont
 from bin/servant-context; without that, no order gets a handoff.
 
 Exit status: 0 done, 1 failed, 2 bad arguments, 3 no such worker, window or
-waiting order, 4 name in use or ambiguous. `send` and `new --claude` only: 5 the text was not
-typed, the worker is not ready; 6 not typed, the user has typed there; 7 typed, but look
-at the screen. On 5, 6 and 7 `new --claude` has created the worker, and `send --start`
-may have started claude; the same `send` can be run again.
+waiting order, 4 name in use or ambiguous. `close` only: 5 not closed, something is in the way.
+`send` and `new --claude` only: 5 the text was not typed, the worker is not ready; 6 not
+typed, the user has typed there; 7 typed, but look at the screen. On 5, 6 and 7
+`new --claude` has created the worker, and `send --start` may have started claude; the same
+`send` can be run again.
 """
 import argparse
 import contextlib
@@ -78,6 +79,7 @@ HANDOFF_PROMPT = os.environ.get("SERVANT_HANDOFF_PROMPT") or (
     "start no other work, and reply only with the path.")
 KEEP_DAYS = 30  # files about the context of a session; Claude Code keeps a conversation as long by default
 SETTLED_SECONDS = 5  # claude is idle for up to 2 seconds between two turns
+HELPERS = ("zsh", "gitstatusd")  # a prompt keeps these behind its zsh: they are no work of anybody's
 HELD_SECONDS = 30  # what keeps an order back for less, such as a text being typed, is not news
 ANSWER_HEAD, ANSWER_TAIL = 2000, 800  # characters of a longer answer that `answer` prints
 EXCERPT_CHARS = 20000  # of the servant's conversation that go with an order of /servant:next
@@ -300,7 +302,7 @@ def check_name(name):
 def all_panes():
     fields = ("@servant-id", "pane_id", "session_name", "window_id", "window_index",
               "window_name", "pane_current_command", "pane_current_path", "pane_pid", "pane_tty",
-              "@servant-last", "pid", "start_time")
+              "@servant-last", "pid", "start_time", "session_windows", "window_panes")
     out = tmux("list-panes", "-a", "-F", SEP.join("#{%s}" % f for f in fields))
     return [dict(zip(fields, line.split(SEP))) for line in out.splitlines()]
 
@@ -347,13 +349,21 @@ def processes():
     return procs
 
 
+def program(command):
+    return (command.split() or ["?"])[0].rpartition("/")[2].lstrip("-")
+
+
+def in_front(pane, procs):
+    return [pid for pid, (_, tty, _) in procs.items() if tty == pane["pane_tty"].removeprefix("/dev/")]
+
+
 def foreground(pane, procs):
     """What reads the keys typed into the pane: (kind, claude session or None, aws-vault command or None).
 
     kind is "claude", "zsh" or the names of whatever else runs. The session files alone
     are not enough: pane IDs repeat across tmux servers, and claude may be suspended.
     """
-    front = [pid for pid, (_, tty, _) in procs.items() if tty == pane["pane_tty"].removeprefix("/dev/")]
+    front = in_front(pane, procs)
     if not front:
         return "nothing", None, None
     session, leaf = None, front[0]
@@ -364,7 +374,7 @@ def foreground(pane, procs):
             break
         except (OSError, ValueError):
             continue
-    names = [(procs[pid][2].split() or ["?"])[0].rpartition("/")[2].lstrip("-") for pid in front]
+    names = [program(procs[pid][2]) for pid in front]
     kind = ("claude" if session else NO_SESSION if "claude" in names
             else "zsh" if names == ["zsh"] else ", ".join(names))
     vault = None
@@ -376,6 +386,30 @@ def foreground(pane, procs):
             break
         leaf = procs[leaf][0]
     return kind, session, vault
+
+
+def behind(pane, procs):
+    """The names of the commands that run in the pane without reading its keys: the jobs of its
+    zsh, stopped ones too. What claude has started is not among them: its state covers that."""
+    front = in_front(pane, procs)
+    above = set(front)
+    for pid in front:
+        while pid in procs:
+            pid = procs[pid][0]
+            above.add(pid)
+    root = pane["pane_pid"]
+    jobs, todo = [], [root] if root not in front or program(procs[root][2]) == "zsh" else []
+    while todo:
+        parent = todo.pop()
+        for pid, (ppid, _, command) in procs.items():
+            if ppid != parent:
+                continue
+            name = program(command)
+            if pid not in above and not name.startswith(HELPERS):
+                jobs.append(name)
+            elif pid not in front or name == "zsh":
+                todo.append(pid)
+    return jobs
 
 
 def state_of(pane, procs):
@@ -745,14 +779,14 @@ def usage(session_id):
         return None
 
 
-def leave(session):
-    """What to keep of the conversation that /clear is about to end: last_answer(), or None
-    when nothing was said in it. Dies when something was said that cannot be read."""
+def leave(session, otherwise="nothing typed, the last answer cannot be read, and /clear would lose it"):
+    """What to keep of the conversation that /clear or `close` is about to end: last_answer(), or
+    None when nothing was said in it. Dies when something was said that cannot be read."""
     found = last_answer(session["sessionId"])
     # A second source, so that a new transcript format does not pass for an empty conversation.
     used = found or usage(session["sessionId"])
     if not found and (used[1] if used else any("message" in r for _, r in transcript(session["sessionId"]))):
-        die("nothing typed, the last answer cannot be read, and /clear would lose it", NOT_READY)
+        die(otherwise, NOT_READY)
     return found
 
 
@@ -1387,7 +1421,7 @@ def stored(con, number):
 
 
 def cmd_restore(a):
-    """Bring a conversation that /clear ended back, in a window of its own."""
+    """Bring a conversation that /clear or `close` ended back, in a window of its own."""
     check_name(a.name)
     with ledger() as con:
         c = stored(con, a.number)
@@ -1659,11 +1693,109 @@ def cmd_release(a):
         if not pane:
             die(f"w{r['id']} has no window; use finish", 1)
         left = close(con, r["id"], "released")
-        args = ["set-option", "-pu", "-t", pane["pane_id"], "@servant-id"]
-        if not any(p["window_id"] == pane["window_id"] for i, p in panes.items() if i != r["id"]):
-            args += [";", "set-option", "-wu", "-t", pane["pane_id"], "@servant-window"]
-        tmux(*args)
+        tmux("set-option", "-pu", "-t", pane["pane_id"], "@servant-id", *unmark_window(pane, panes))
     print(f"w{r['id']} released: {pane['window_name']} is the user's window{left}")
+
+
+def unmark_window(pane, panes):
+    """More arguments for tmux(), for when the worker's pane is one no longer: the mark for the
+    status line goes too, unless another worker is in the window."""
+    if any(p["window_id"] == pane["window_id"] and p is not pane for p in panes.values()):
+        return []
+    return [";", "set-option", "-wu", "-t", pane["window_id"], "@servant-window"]
+
+
+def cmd_close(a):
+    """End the worker's pane, and with it the window. Whether it may be closed is the user's
+    decision; this only refuses when something would be lost.
+
+    Everything is checked twice. What is stored after the first time is in the ledger for good
+    before the pane ends, and the second time is right before that. No key is typed: the pane is
+    aimed at by its ID, so whatever happens meanwhile, no other one is closed.
+    """
+    numbered = NUMBERED.fullmatch(a.worker)
+    if numbered and not (numbered[2] or numbered[4]):
+        die(f"write the name too, :{numbered[1]}:<name>: the numbers shift when a window closes", 2)
+    with ledger() as con:
+        wid, pane, panes, session = closable(con, a.worker)
+        found = leave(session, f"{label(pane)}: not closed, the last answer cannot be read, and closing would lose it") if session else None
+        kept = keep(con, wid, session, found) if found else None
+        if kept:
+            log(con, wid, "answer-kept", f"stored {kept}, session {session['sessionId']}")
+    with ledger() as con:
+        _, pane, panes, current = closable(con, f"w{wid}")
+        if moment(current) != moment(session):
+            die(f"{label(pane)}: not closed, claude went on, started or ended meanwhile", NOT_READY)
+        pids = in_front(pane, processes())
+        close(con, wid, "closed")
+        alone = pane["window_panes"] == "1"
+        tmux("kill-pane", "-t", pane["pane_id"], *([] if alone else unmark_window(pane, panes)))
+    said = (f"its conversation is stored {kept}" if kept else "nothing was said to its claude, nothing is stored" if session
+            else "only zsh ran there, its screen is not stored")
+    if not alone:
+        said += "; the window stays open with its other panes"
+    if not wait_for(lambda: not set(pids) & set(processes()), 10):
+        said += f"; still running without a window: process {', '.join(p for p in pids if p in processes())}"
+    print(f"{label(pane)} closed, {said}")
+
+
+def moment(session):
+    """What changes when the conversation goes on, or None without a claude."""
+    return session and (session["sessionId"], session.get("statusUpdatedAt"))
+
+
+def closable(con, key):
+    """(ID, pane, worker_panes(), claude session or None) of a worker that can be closed without
+    losing anything. Dies on every doubt: what cannot be checked is not closed."""
+    panes = sync(con)
+    r = find(con, key)
+    if r["finished_at"]:
+        die(f"w{r['id']} is finished", 1)
+    pane = panes.get(r["id"])
+    if not pane:
+        die(f"w{r['id']} has no window; use finish", 1)
+
+    def refuse(why):
+        die(f"{label(pane)}: not closed, {why}", NOT_READY)
+
+    if pane["pane_id"] == os.environ.get("TMUX_PANE"):
+        die(f"{label(pane)} is the servant's own window", 2)
+    if queue := waiting(con, r["id"]):
+        refuse("orders are waiting:\n" + "\n".join("  " + order_line(o) for o in queue))
+    # The window may be linked into several sessions. A client attached to one that ends is detached.
+    if pane["window_panes"] == "1" and (last := [p["session_name"] for p in all_panes()
+                                                 if p["pane_id"] == pane["pane_id"] and p["session_windows"] == "1"]):
+        refuse(f"it is the last window of the tmux session {last[0]}, which would end with it")
+    kind, session, _ = foreground(pane, processes())
+    if session and session.get("status") == "idle" and (rest := unsettled(session)) > 0:
+        time.sleep(rest)
+    if tmux("display-message", "-p", "-t", pane["pane_id"], "#{pane_in_mode}") != "0":
+        refuse("the pane is in copy mode: the user may be reading there")
+    # What changes fastest comes last.
+    procs = processes()
+    kind, session, _ = foreground(pane, procs)
+    if kind not in ("claude", "zsh"):
+        refuse(f"{kind} is running there")
+    if session and session.get("status") != "idle":
+        refuse("a background command of claude still runs" if session.get("status") == "shell" else state_of(pane, procs))
+    if session and unsettled(session) > 0:
+        refuse("claude was at work a moment ago")
+    if jobs := behind(pane, procs):
+        refuse(f"in the background of zsh there is still: {', '.join(jobs)}")
+    draft = (claude_input if session else zsh_input)(pane["pane_id"])
+    if draft is None:
+        refuse("the input line of claude is not on the screen" if session else
+               "zsh reports no input line, so there may be unsent text: a command runs inside it, or it has not loaded "
+               "servant.plugin.zsh, which `exec zsh` there does")
+    if draft:
+        refuse(f"there is unsent text in the input line: {draft[:80] if session else f'{draft} characters'}")
+    note_session(con, r["id"], pane, procs)
+    return r["id"], pane, panes, session
+
+
+def unsettled(session):
+    """How many seconds are left until an idle claude counts as done, see SETTLED_SECONDS."""
+    return min(SETTLED_SECONDS, SETTLED_SECONDS - time.time() + session.get("statusUpdatedAt", 0) / 1000)
 
 
 def snapshot(con, include_finished):
@@ -1775,7 +1907,7 @@ def cmd_finish(a):
     with ledger() as con:
         r = find(con, a.worker)
         if r["id"] in worker_panes():
-            die(f"w{r['id']} still has a window; the user closes it first", 1)
+            die(f"w{r['id']} still has a window, which only the user can decide to close: use close then", 1)
         left = "" if r["finished_at"] else close(con, r["id"], "finished")
     print(f"w{r['id']} finished{left}")
 
@@ -1807,6 +1939,9 @@ def main():
     s = sub.add_parser("release", help="hand a worker's window to the user, leaving it open")
     s.add_argument("worker")
     s.set_defaults(f=cmd_release)
+    s = sub.add_parser("close", help="close a worker's window, on the user's word; refused when something would be lost")
+    s.add_argument("worker", help="a worker's ID or name, or :<window number>:<name>")
+    s.set_defaults(f=cmd_close)
     s = sub.add_parser("send", help="type the text on standard input into a worker and submit it")
     s.add_argument("worker", help="a worker's ID or name, or a window as for adopt")
     s.add_argument("--adopt", metavar="PURPOSE", help="adopt the window with this purpose if it is the user's")
@@ -1836,13 +1971,13 @@ def main():
     s.set_defaults(f=cmd_drop)
     s = sub.add_parser("answer", help="the last answer of a worker's claude; the middle of a long one is left out")
     s.add_argument("worker", nargs="?", help="a worker's ID or name, or its window number as for adopt")
-    s.add_argument("--stored", type=int, metavar="N", help="the answer kept under this number, before a /clear")
+    s.add_argument("--stored", type=int, metavar="N", help="the answer kept under this number, before a /clear or close")
     s.add_argument("--list", action="store_true", help="what is kept for the worker, the newest first")
     g = s.add_mutually_exclusive_group()
     g.add_argument("--full", action="store_true", help="the whole answer")
     g.add_argument("--out", metavar="FILE", help="write the whole answer to a new file")
     s.set_defaults(f=cmd_answer)
-    s = sub.add_parser("restore", help="continue a conversation from before a /clear in a new window")
+    s = sub.add_parser("restore", help="continue a conversation from before a /clear or close in a new window")
     s.add_argument("number", type=int, help="its number in answer --list")
     s.add_argument("name", help="the name of the new window")
     s.set_defaults(f=cmd_restore)

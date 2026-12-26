@@ -73,14 +73,17 @@ servant との会話では、普段の文のほかに次の書き方を使えま
 |---|---|
 | `%2 はどうなってる?` | window 2 の画面を読んで答える |
 | `%2 でテストも直して` | window 2 に指示を送る。以後、servant が window 2 を管理する |
+| `%2 を閉じて` | servant が管理する window 2 を閉じる |
 | `/servant:new @~/src/app テストを直して` | 新しい window で Claude Code を起動し、依頼を原文のまま送る |
 | `/servant:next %2 次は README を直して` | window 2 の作業が終わるのを待ち、`/clear` してから依頼を送る |
 
-`/clear` の前に、最後の回答の全文を保存します。「さっきの回答をファイルに出して」や「前の会話を開き直して」と頼めます。
+`/clear` の前と、Claude Code が動く window を閉じる前に、最後の回答の全文を保存します。「さっきの回答をファイルに出して」や「前の会話を開き直して」と頼めます。
+
+servant は、作業中の window、書きかけの文がある window、送信待ちの依頼がある window を閉じません。zsh だけが動いている window を閉じると、画面の内容は残りません。
 
 ## 許可の範囲
 
-servant は、`servant-worker` というコマンドを、許可を尋ねずに実行します。`servant-worker` は window に文を入力できるので、window の Claude Code に許可した操作は、servant の指示でも実行されます。push、apply、削除、外部への投稿を指示する前に利用者へ尋ねるように、servant には指示しています。尋ねるかどうかを決めるのはモデルなので、強制力はありません。止めたい操作は、Claude Code の設定の `permissions.deny` に書いてください。
+servant は、`servant-worker` というコマンドを、許可を尋ねずに実行します。`servant-worker` は window に文を入力できるので、window の Claude Code に許可した操作は、servant の指示でも実行されます。push、apply、削除、外部への投稿を指示する前に利用者へ尋ねるように、servant には指示しています。window を閉じてよいかも、window ごとに利用者へ尋ねるように指示しています。尋ねるかどうかを決めるのはモデルなので、強制力はありません。止めたい操作は、Claude Code の設定の `permissions.deny` に書いてください。
 
 ## 設定
 

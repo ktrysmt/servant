@@ -81,6 +81,34 @@ tmux と `servant-worker` では、`%2` は pane の ID です。window の番�
 - 利用者が閉じた window を tmux-resurrect が復元すると、`servant-worker` は終了にした記録を開き直します。保存より後に閉じた window は、復元で戻るためです。取り下げた依頼は戻しません。
 - 終了したワーカーの目的と「次にすること」は、`servant-worker list --all` で読めます。`servant-worker answer` と `servant-worker show` には、終了したワーカーの名前も渡せます。
 
+### servant がワーカーの window を閉じる
+
+利用者が閉じてよいと言ったワーカーの window を、servant は `servant-worker close` で閉じます。閉じてよいかは、利用者がワーカーごとに決めます。servant は、作業が残っていないと伝えて尋ねることはできますが、自分の判断では閉じません。
+
+`servant-worker close` は、次のどれかに当てはまると、理由を出力して終了コード 5 を返します。window は閉じません。
+
+| 閉じない場合 | 理由 |
+|---|---|
+| 送信待ちの依頼がある | 依頼が失われる |
+| `claude` が作業中、質問か許可の待ち、起動中である。または背景のコマンドが動いている | 作業が途中で止まる |
+| `claude` が待機中になって 5 秒たっていない | 応答と応答の間に、一瞬だけ待機中になることがある |
+| zsh でコマンドが動いている。背景のコマンドと、一時停止したコマンドも含む | 作業が途中で止まる |
+| 入力欄に書きかけの文がある | 利用者の文が失われる |
+| 書きかけの文があるかどうかを調べられない。`servant.plugin.zsh` を読み込んでいない zsh が当てはまる | 利用者の文が失われるおそれがある |
+| 会話を保存できない | 会話を復元できなくなる |
+| pane が copy mode である | 利用者が画面を読んでいるおそれがある |
+| tmux セッションの最後の window である | tmux セッションも終わり、接続中の端末が tmux から切り離される |
+
+- 条件を無視して閉じるオプションは、用意していません。`/clear` を避けるオプションを servant が自分の判断で使った例が、「自動で送る依頼」にあるためです。`servant.plugin.zsh` を読み込んでいない zsh では、利用者が `exec zsh` を実行するか、自分で window を閉じます。
+- 閉じるときは、文字を入力せずに `tmux kill-pane` を実行します。`/exit` や `exit` を入力する方法では、入力してから終わるまでの間に状態が変わります。`claude` だけが終わって window が残ることもあります。
+- 閉じる対象は、window ではなく pane の ID で指定します。window の pane が 1 つなら、window も閉じます。利用者が分割して増やした pane があれば、ワーカーの pane だけを閉じ、window は残します。根拠は `man tmux` の `kill-pane` です。
+- 状態は 2 回確かめます。1 回目の後に会話を台帳へ保存し、2 回目の直後に閉じます。1 回目と 2 回目の間に会話が進んでいれば、閉じません。2 回目の確認と `tmux kill-pane` の間に利用者が打った文字は、検知できません。
+- 最後の送信より後に利用者がワーカーへ直接入力していても、閉じます。閉じてよいと決めたのは利用者であり、`claude` の会話は保存するためです。
+- servant 自身の window と、台帳にない window は閉じません。番号だけの指定も断ります。window を 1 つ閉じると番号がずれ、続けて閉じるときに別のワーカーを指すことがあるためです。
+- zsh だけが動いているワーカーの画面は保存しません。servant は、保存しないことを利用者に伝えます。
+- gitstatusd は、背景のコマンドとして数えません。Powerlevel10k などのプロンプトが、zsh の背後で動かし続けるプログラムだからです。
+- 閉じた window を tmux-resurrect が復元すると、利用者が閉じた window と同じく、終了にした記録を開き直します。servant は、もう一度閉じる前に利用者へ尋ねます。
+
 ## 構成
 
 ```mermaid
@@ -176,7 +204,7 @@ tmux-resurrect は user option を保存しません。`bin/servant-resurrect` �
 | 送信待ちの依頼。1 件を 1 行で `orders` の表に書く | 作業中のワーカーに次に頼む指示文 |
 | `servant-worker send` と `servant-worker new --claude` に付けた `--report` の有無 | レビューなら有 |
 | `/servant:next` の依頼に付ける、servant の会話の写しのパス。`orders` の表の `excerpt` の列に書く | 写しは `requests` のファイル |
-| `/clear` の前の会話。最後の回答の全文、回答した依頼、session ID、ディレクトリ、会話の記録のパスを `conversations` の表に書く | `/servant:next` の前に終わった作業の回答 |
+| `/clear` と `servant-worker close` の前の会話。最後の回答の全文、回答した依頼、session ID、ディレクトリ、会話の記録のパスを `conversations` の表に書く | `/servant:next` の前に終わった作業の回答 |
 | `servant-worker deliver` から利用者への知らせ。`notices` の表に書き、`servant-worker watch` が出力する | 書きかけの文があるため、依頼を待たせている |
 
 作業中か待機中かという現在の状態は、台帳を根拠にせず、使うたびに tmux と Claude Code から読みます。コンテキストの使用率も台帳に書きません。使用率は `bin/servant-context` が、session ごとに状態のディレクトリの `context` のファイルへ書きます。servant を `/clear` や再起動の後に始めるときは、台帳と現在の状態を突き合わせます。
@@ -305,7 +333,7 @@ zsh への直接入力は、`servant.plugin.zsh` の `_servant_precmd` が pane 
 
 ### 回答の保存と会話の復元
 
-`servant-worker` は、ワーカーに `/clear` を送る前に、最後の回答の全文を台帳に保存します。`/clear` の後は、画面にもスクロールバックにも回答が残らないためです。回答を読み取れなければ、`/clear` を送りません。
+`servant-worker` は、ワーカーに `/clear` を送る前と、`claude` が動く window を閉じる前に、最後の回答の全文を台帳に保存します。`/clear` の後と window を閉じた後は、画面にもスクロールバックにも回答が残らないためです。回答を読み取れなければ、`/clear` を送らず、window も閉じません。
 
 | 操作 | コマンド |
 |---|---|
@@ -313,7 +341,7 @@ zsh への直接入力は、`servant.plugin.zsh` の `_servant_precmd` が pane 
 | 保存した回答の一覧を見る | `servant-worker answer <ワーカー> --list` |
 | 保存した回答を読む | `servant-worker answer --stored <番号>` |
 | 全文を出力する、ファイルに書く | `--full`、`--out <ファイル>` |
-| `/clear` の前の会話を、新しい window で続ける | `servant-worker restore <番号> <名前>` |
+| `/clear` か `servant-worker close` で終わった会話を、新しい window で続ける | `servant-worker restore <番号> <名前>` |
 
 - 回答は、最後の依頼より後に応答を締めくくった文をすべてつなげたものです。背景のコマンドが後から終わると、`claude` は短い応答を追加します。最後の文だけを保存すると、報告書の本文が失われます。
 - 保存は会話ごとに 1 行です。後の `/clear` は、前の会話の行を書き換えません。
@@ -447,7 +475,7 @@ TOTP は利用者だけが入力します。servant とワーカーは TOTP を�
 | 調査とレビューの指示、続行の指示 | 不要 |
 | 待機中の `claude` の終了と再開 | 不要 |
 | 作業中のプログラムの停止 | 必要 |
-| ワーカーの window を閉じる | 必要 |
+| ワーカーの window を閉じる | ワーカーごとに必要 |
 | push、apply、削除、外部への投稿 | 操作ごとに必要 |
 
 `/servant:new` と `/servant:next` の prompt は利用者自身の文なので、許可を改めて尋ねずに送ります。
@@ -471,6 +499,8 @@ TOTP は利用者だけが入力します。servant とワーカーは TOTP を�
 - 実際に 40% を超えた会話での handoff と `/clear`。試験は Haiku と低いしきい値で行いました。
 - aws-vault の中の zsh だけが動いているワーカーへの `/servant:next`
 - push のように許可が必要な依頼を登録する前に、servant が許可を取るかどうか
+- window を閉じる前に、servant が利用者の許可を取るかどうか
+- 本物の Claude Code が動く window を `servant-worker close` で閉じたときの、`SessionEnd` hook の動き。試験は `tests/fake/claude` で行いました。
 
 ## 決まっていないこと
 
