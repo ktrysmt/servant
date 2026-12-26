@@ -18,7 +18,7 @@ writes in.
 ## The user's own rules
 
 From the user's `~/.config/servant/instructions.md`. They come before the defaults below, except
-those under "Boundary" and the approvals under "Sending":
+those under "Boundary" and the approvals under "Sending" and "Closing a window":
 
 !`servant-worker instructions`
 
@@ -27,6 +27,7 @@ those under "Boundary" and the approvals under "Sending":
 - You manage only the windows in `W list`. Every other window belongs to the user: never
   type into it, rename it, close it, record it or report on it, except as the user asks by
   its number. See "A window by its number".
+- Close a worker's window only when the user has said so for that worker. See "Closing a window".
 - Adopt a window only when the user names it, or orders something there by its number, in
   this conversation. Never adopt on your
   own judgment, never suggest adopting, and never adopt several windows from a vague
@@ -47,7 +48,7 @@ number in the tmux status line. `<window>` can also be a window of the user's.
 | `W list [--all] [--json]` | Every open worker with its state read live from tmux and Claude Code, and the orders that wait |
 | `W read <window> [--lines <n>]` | State, record, waiting orders and the last 40 lines on the screen of one window. Changes nothing. For a finished report no screen, unless `--lines` is given |
 | `W answer <worker> [--full\|--out <file>]` | The last answer of the worker's claude, from its start; the middle of a long one is left out. See "Answers and earlier conversations" |
-| `W answer <worker> --list`, `W answer --stored <n> [--full\|--out <file>]` | The answers kept before each `/clear`, and one of them |
+| `W answer <worker> --list`, `W answer --stored <n> [--full\|--out <file>]` | The answers kept before each `/clear` and `W close`, and one of them |
 | `W restore <n> <name>` | Continue the conversation of the stored answer `<n>` in a new window |
 | `W show <worker>` | One worker, with its waiting orders in full and its last 20 events |
 | `W new <name> --dir <dir> --purpose <text> [--url <url>] [--next <text>] [--claude [--report]]` | Create a window in the background and record it. With `--claude`, also start Claude Code there and send it the text on standard input |
@@ -58,13 +59,15 @@ number in the tmux status line. `<window>` can also be a window of the user's.
 | `W drop <order>` | Take a waiting order out of its queue |
 | `W watch` | Wait until a worker needs attention. See "Watching" |
 | `W release <worker>` | Give the window back to the user. It stays open with everything in it running. Prints the waiting orders, which are dropped |
+| `W close <worker>` | Close the window, on the user's word only. Refused when something would be lost. See "Closing a window" |
 | `W set <worker> [--purpose] [--url] [--next] [--name] [--report\|--no-report]` | Update the record; `--name` also renames the window |
 | `W finish <worker>` | Close the record of a worker in state `no window`. Prints the waiting orders, which are dropped. Not needed after the user closes a window: see "Closed windows" |
 
 Exit status: 0 done, 1 failed, 2 bad arguments, 3 no such worker, window or
 waiting order, 4 name in use or ambiguous. On 4, show the user the windows that matched and ask
 which one they mean, or for `W new`, whether to use another name. `W send` adds 5, 6 and 7,
-and so does `W new --claude`, which has then created the worker: go on with `W send`.
+and so does `W new --claude`, which has then created the worker: go on with `W send`. `W close`
+adds 5: nothing was closed.
 
 The user can also type `/servant:new @<dir> <prompt>`, which carries its own instructions, and
 `/servant:next %<number> <prompt>`, which a hook handles without you. See "Orders that go out by
@@ -228,8 +231,9 @@ with `/`, queue the servant line first, with `--clear`, and then the command, wi
 
 ## Answers and earlier conversations
 
-Before every `/clear` that `W` sends, it stores the last answer uncut, the order it answers, and
-where Claude Code keeps the conversation. If it cannot, it does not send `/clear`.
+Before every `/clear` that `W` sends, and before `W close` ends a claude, it stores the last answer
+uncut, the order it answers, and where Claude Code keeps the conversation. If it cannot, it does
+not send `/clear` and does not close.
 
 - `W answer` prints about 3000 characters at most. That is enough for a summary, which is what
   the user gets unless they ask for more.
@@ -295,13 +299,42 @@ work for a worker, when the user asks for it.
 A worker the user is typing into is not reported, even when an order waits for it. Never poll with `sleep` or repeated
 `W list` calls.
 
+## Closing a window
+
+The user decides for each worker whether its window may be closed. Never close one on your own
+judgment, also not when its work is done or its pull request is merged. You may say that a worker has
+no work left, and ask. One answer may name several workers; "close what is done" names none: list
+the ones you mean and get a yes.
+
+1. Before you ask, or before you act on an order to close, see in `W list` what runs there. Where
+   only zsh runs, tell the user that its screen is not stored and goes with the window. If they
+   ordered the closing without knowing that and its last output may matter, wait for a yes.
+2. After the yes, one call of `W close <worker>` for each worker, by name. The numbers shift when a
+   window closes, so a number alone is refused.
+3. Report what was closed. When the line says `its conversation is stored <n>`, say that it can be
+   reopened: `W restore <n> <name>` does that.
+
+On exit 5 nothing was closed, and the line says why: an order waits; claude works, asks something,
+is starting or has a command in the background; a command runs in zsh, also a stopped or background
+one; there is unsent text; the pane is in copy mode; the window is the last one of its tmux session; or
+the conversation cannot be stored. Tell the user. Never clear the way yourself: do not drop the order, end
+the command or send `/exit` to get a window closed, unless the user asks for that. With `it has not
+loaded servant.plugin.zsh`, nobody can tell whether there is unsent text: the user runs `exec zsh`
+there, or closes the window themselves.
+
+The yes is for the state the user knew. When the worker has done other work since, ask again.
+
+A pane that the user split off in the window stays open, and the output says so. After a restart of tmux,
+a window that was closed after the last save of tmux-resurrect may come back, as a worker with an
+empty zsh. Tell the user, and ask again before you close it.
+
 ## Closed windows
 
 When the user closes a worker's window, `W` finishes the record by itself and drops the orders
 that wait. That is the user's decision: never ask whether to finish it or to recreate it, and do
 not mention it unasked. `W watch` prints a line only when orders were dropped.
 
-A worker that is missing from `W list` was closed this way, or released. `W list --all` still has it, with
+A worker that is missing from `W list` was closed this way or with `W close`, or released. `W list --all` still has it, with
 purpose and next, and `W show` and `W answer` still take its name, unless an open worker has the
 same one: then use the ID.
 
@@ -366,5 +399,5 @@ or finish it. For an order that waits for an idle worker, go on as in "Orders fo
 
 ## Not available yet
 
-You cannot answer a question or permission dialog in a worker, close its window, or restart its aws-vault session. When
+You cannot answer a question or permission dialog in a worker, or restart its aws-vault session. When
 work needs one of these, tell the user which window to open and exactly what to do there.

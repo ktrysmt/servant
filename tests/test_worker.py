@@ -232,6 +232,186 @@ class Worker(unittest.TestCase):
         run("restore")
         self.assertEqual(self.worker("a")["state"], "zsh")
 
+    def test_a_window_closed_after_the_last_save_comes_back_as_a_worker(self):
+        self.new()
+        saved = self.dir / "saved"
+        saved.write_text("window\tx\n")
+        run = lambda *a: subprocess.run([ROOT / "bin/servant-resurrect", *a, saved], env=self.env, check=True, timeout=10)
+        run("save")
+        self.w("close", "a")
+        self.assertEqual(self.worker("a")["state"], "finished")
+        self.tmux("kill-server")
+        time.sleep(0.5)
+        self.tmux("-f", "/dev/null", "new-session", "-d", "-s", "my work", "-n", "home", "-c", str(self.dir))
+        self.tmux("new-window", "-d", "-n", "zsh", "-c", str(self.dir / "work"))
+        time.sleep(1)
+        run("restore")
+        self.assertEqual(self.worker("a")["state"], "zsh")
+        self.w("close", "a")
+
+    def names(self):
+        return self.tmux("list-windows", "-a", "-F", "#W").splitlines()
+
+    def refused(self, why, name="a", code=5):
+        """`close` prints the reason, and window, record and queue stay as they were."""
+        before = self.worker(name)
+        self.assertIn(why, self.w("close", name, code=code))
+        after = self.worker(name)
+        for key in ("pane", "finished_at", "orders"):
+            self.assertEqual(before[key], after[key])
+        self.assertIsNotNone(after["pane"])
+        self.assertIsNone(after["finished_at"])
+
+    def with_claude(self, text="first"):
+        """A worker whose claude has answered; return its session file."""
+        self.new("a", "--claude", text=text)
+        self.until(lambda: self.worker("a")["state"] == "claude idle")
+        [file] = (self.dir / "claude/sessions").iterdir()
+        return file
+
+    def test_close_ends_a_window_with_only_zsh(self):
+        self.new()
+        self.new("b")
+        self.assertIn("1:a (w1) closed, only zsh ran there, its screen is not stored", self.w("close", ":1:a"))
+        self.assertEqual(self.names(), ["home", "b"])
+        self.assertEqual(self.worker("a")["state"], "finished")
+        self.assertIn("  closed", self.w("show", "a"))
+        self.assertIn("w1 is finished", self.w("close", "a", code=1))
+        self.assertIn("write the name too", self.w("close", ":1", code=2))  # b has this number now
+        self.assertEqual(self.names(), ["home", "b"])
+
+    def test_close_stores_the_conversation_for_restore(self):
+        file = self.with_claude()
+        session = json.loads(file.read_text())["sessionId"]
+        self.assertIn("closed, its conversation is stored 1\n", self.w("close", "a"))
+        self.assertEqual(self.names(), ["home"])
+        self.assertNotEqual(subprocess.run(["ps", "-p", file.stem], capture_output=True).returncode, 0)
+        self.assertIn("answer to: first", self.w("answer", "--stored", "1"))
+        self.assertIn("stored 1", self.w("answer", "a", "--list"))
+        self.assertIn("1:back (w2) restored", self.w("restore", "1", "back"))
+        started = [json.loads(f.read_text())["argv"] for f in file.parent.iterdir()]
+        self.assertIn(["--resume", session], started)
+
+    def test_close_of_a_claude_that_was_told_nothing(self):
+        self.new()
+        self.w("send", "a", "--to", "claude", "--start")
+        self.assertIn("nothing was said to its claude", self.w("close", "a"))
+        self.assertEqual(self.names(), ["home"])
+
+    def test_close_refuses_while_an_order_waits(self):
+        self.new()
+        self.w("queue", "a", "--to", "zsh", text="ls")
+        self.refused("order 1 for zsh: ls")
+
+    def test_close_refuses_a_claude_that_is_not_done(self):
+        file = self.with_claude()
+        idle = json.loads(file.read_text())
+        for status, why in (("busy", "claude busy"), ("waiting", "claude waiting: permission"), ("shell", "a background command of claude")):
+            file.write_text(json.dumps({**idle, "status": status, "waitingFor": "permission" if status == "waiting" else None}))
+            self.refused(why)
+        file.write_text(json.dumps(idle))
+        self.tmux("send-keys", "-t", self.worker("a")["pane"], "-l", "a draft")
+        time.sleep(0.5)
+        self.refused("unsent text in the input line: adraft")
+        self.assertIn("nothing is stored", self.w("answer", "a", "--list"))
+
+    def test_close_refuses_a_claude_that_is_starting(self):
+        self.new()
+        self.w("send", "a", "--to", "zsh", text="(exec -a claude sleep 30)")
+        time.sleep(0.5)
+        self.refused("claude without a session is running there")
+
+    def test_close_refuses_when_the_conversation_cannot_be_stored(self):
+        self.with_claude()
+        [path] = (self.dir / "claude/projects/p").iterdir()
+        path.write_text(path.read_text().replace('"assistant"', '"a new format"'))
+        self.refused("the last answer cannot be read")
+
+    def test_close_refuses_commands_in_zsh(self):
+        self.new()
+        pane = self.worker("a")["pane"]
+        self.w("send", "a", "--to", "zsh", text="sleep 31")
+        time.sleep(0.5)
+        self.refused("sleep is running there")
+        self.tmux("send-keys", "-t", pane, "C-z")
+        time.sleep(1)
+        self.refused("in the background of zsh there is still: sleep")
+        self.tmux("send-keys", "-t", pane, "kill %1; fg; read line", "Enter")  # a builtin that waits, inside zsh
+        time.sleep(1)
+        self.refused("zsh reports no input line")
+
+    def test_close_refuses_unsent_text_and_copy_mode(self):
+        self.new()
+        pane = self.worker("a")["pane"]
+        self.tmux("send-keys", "-t", pane, "-l", "draft")
+        time.sleep(0.5)
+        self.refused("unsent text in the input line: 5 characters")
+        self.tmux("send-keys", "-t", pane, "C-u")
+        self.tmux("copy-mode", "-t", pane)
+        time.sleep(0.5)
+        self.refused("copy mode")
+        self.tmux("send-keys", "-t", pane, "-X", "cancel")
+        self.tmux("send-keys", "-t", pane, "true", "Enter")  # what the user ran since the last send is no obstacle
+        time.sleep(1)
+        self.w("close", "a")
+
+    def test_close_refuses_a_zsh_that_cannot_tell_its_input(self):
+        self.tmux("new-window", "-d", "-n", "bare", "zsh -f")
+        time.sleep(1)
+        self.w("adopt", "bare", "--purpose", "p")
+        self.refused("it has not loaded servant.plugin.zsh", "bare")
+        self.tmux("send-keys", "-t", self.worker("bare")["pane"], "exec zsh", "Enter")
+        time.sleep(2)
+        self.w("close", "bare")
+
+    def test_close_refuses_windows_that_are_not_its_own_to_end(self):
+        self.tmux("new-window", "-d", "-n", "mine")
+        self.assertIn("the user's window, not a worker", self.w("close", ":1:mine", code=3))
+        self.tmux("new-session", "-d", "-s", "other", "-n", "only")
+        time.sleep(1)
+        self.w("adopt", "only", "--purpose", "p")
+        self.refused("the last window of the tmux session other", "only")
+        home, self.env["TMUX_PANE"] = self.env["TMUX_PANE"], self.tmux("display-message", "-p", "-t", "my work:1", "#{pane_id}")
+        self.w("adopt", "home", "--purpose", "p")
+        self.env["TMUX_PANE"] = home
+        self.refused("the servant's own window", "home", code=2)
+        self.assertEqual(sorted(self.names()), ["home", "mine", "only"])
+
+    def test_close_leaves_the_panes_of_the_user(self):
+        self.new()
+        pane = self.worker("a")["pane"]
+        mine = self.tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", pane)
+        self.assertIn("the window stays open with its other panes", self.w("close", "a"))
+        self.assertEqual(self.tmux("list-panes", "-t", mine, "-F", "#{pane_id}"), mine)
+        self.assertEqual(self.tmux("show-options", "-wqv", "-t", mine, "@servant-window"), "")
+        self.assertEqual(self.w("list"), "no workers\n")
+
+    def test_close_looks_again_right_before_the_end(self):
+        """The user starts to type after the first look."""
+        self.with_claude()
+        code = f"""
+import subprocess, sys, time
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+sys.dont_write_bytecode = True
+loader = SourceFileLoader("worker", {str(WORKER)!r})
+worker = module_from_spec(spec_from_loader("worker", loader))
+loader.exec_module(worker)
+look = worker.closable
+def once(con, key):
+    worker.closable, found = look, look(con, key)
+    subprocess.run(["tmux", "send-keys", "-t", found[1]["pane_id"], "-l", "wait"], check=True)
+    time.sleep(0.5)
+    return found
+worker.closable = once
+sys.argv = ["servant-worker", "close", "a"]
+worker.main()
+"""
+        p = subprocess.run([sys.executable, "-c", code], env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(p.returncode, 5, p.stderr)
+        self.assertIn("unsent text in the input line: wait", p.stderr)
+        self.assertEqual(self.worker("a")["state"], "claude idle")
+
     def test_watch_removes_only_its_own_old_files(self):
         self.new()
         dead, own, other = self.state / "zle/999999", self.state / "context/old", self.dir / "other/old"
