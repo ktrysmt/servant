@@ -141,7 +141,7 @@ set -g @resurrect-hook-post-restore-all '~/.local/share/sheldon/repos/github.com
 
 ## 記録する内容
 
-servant は、送った指示、保存した回答、window の作業の目的を `~/.local/state/servant/servant.db` に残します。zsh の入力行については、文字数だけを記録します。入力した文は記録しません。servant が管理する window では、最後に実行したコマンドの先頭 500 文字を tmux の option に残します。
+servant は、送った指示、保存した回答、window の作業の目的を `~/.local/state/servant/servant.db` に残します。`/servant:next` を打つと、servant との直前の会話の写しを `~/.local/state/servant/requests` にファイルで残します。写しは自動では消えません。zsh の入力行については、文字数だけを記録します。入力した文は記録しません。servant が管理する window では、最後に実行したコマンドの先頭 500 文字を tmux の option に残します。
 
 ## 開発
 
