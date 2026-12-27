@@ -35,29 +35,56 @@ The servant only operates windows it created and windows you explicitly handed t
 - macOS or Linux
 - zsh 5.9 or later
 - tmux 3.2 or later
-- Python 3.9 or later
+- Python 3.9 or later, with SQLite 3.35.0 or later. No Python packages are needed
 - Claude Code. Tested with version 2.1.358.
 
 servant reads the Claude Code screen, and the session and conversation records under `~/.claude`. A Claude Code update can change either format. When that happens, `servant-worker` stops sending and returns an error.
 
 ## Installation
 
-With sheldon, add these two lines to `~/.config/sheldon/plugins.toml`.
+There are two ways to install servant.
 
-```toml
-[plugins.servant]
-github = "ktrysmt/servant"
+| | Without changing `.zshrc` | With a plugin manager |
+|---|---|---|
+| Windows the servant creates | Work | Work |
+| zsh windows you opened yourself | Load the plugin in each window first | Work |
+
+### Without changing `.zshrc`
+
+Clone the repository and put `bin/servant` in a directory on your `PATH`.
+
+```sh
+git clone https://github.com/ktrysmt/servant ~/.local/share/servant
+mkdir -p ~/.local/bin && ln -s ~/.local/share/servant/bin/servant ~/.local/bin/servant
 ```
 
-With other plugin managers:
+In the windows it creates, the servant loads the plugin after your own zsh startup files have run. Those files need no change. The clone stays at the same version until you run `git pull` in it.
 
-| Plugin manager | How to install |
+The servant types nothing into a zsh that has not loaded the plugin. To hand such a window to the servant, run this in it first. The same goes for windows that tmux-resurrect restored, and after `exec zsh`.
+
+```sh
+source ~/.local/share/servant/servant.plugin.zsh
+```
+
+### With a plugin manager
+
+Pin the version to a commit, so that a later change to the repository does not reach you unnoticed. Get the latest commit first.
+
+```sh
+rev=$(git ls-remote https://github.com/ktrysmt/servant refs/heads/main | cut -f1)
+```
+
+Then run the line for your plugin manager in the same shell.
+
+| Plugin manager | Command |
 |---|---|
-| zinit | `zinit light ktrysmt/servant` |
-| antidote | Add `ktrysmt/servant` to `.zsh_plugins.txt` |
-| None | Clone the repository and `source` its `servant.plugin.zsh` from `.zshrc` |
+| sheldon | `sheldon add servant --github ktrysmt/servant --rev "$rev"` |
+| zinit | `echo "zinit ice ver'$rev'; zinit light ktrysmt/servant" >> ~/.zshrc` |
+| antidote | `echo "ktrysmt/servant pin:$rev" >> ~/.zsh_plugins.txt` |
 
-In any zsh that was already open before the installation, run `exec zsh` to load the plugin. The servant types nothing into a zsh that has not loaded the plugin.
+To update, replace the commit in the file the command wrote to.
+
+In any zsh that was already open before the installation, run `exec zsh` to load the plugin.
 
 ## Usage
 

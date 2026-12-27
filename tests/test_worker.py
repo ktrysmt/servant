@@ -94,6 +94,91 @@ class Worker(unittest.TestCase):
         type_in(other, "servant --model some")
         self.until(lambda: "--model not applied" in self.tmux("capture-pane", "-p", "-t", other))
 
+    def test_the_standalone_command_starts_the_servant(self):
+        (self.dir / ".zshrc").write_text(f"PATH={ROOT}/tests/fake:$PATH\n")
+        (self.dir / ".zshenv").write_text("skip_global_compinit=1\nservant() { print another }\n")
+        (self.dir / "bin/servant").symlink_to(ROOT / "bin/servant")
+        home, sessions = self.env["TMUX_PANE"], self.dir / "claude/sessions"
+        self.tmux("respawn-pane", "-k", "-t", home)
+        time.sleep(1)
+        self.tmux("send-keys", "-t", home, "command servant --model some", "Enter")
+        self.until(lambda: self.w("session") == f"{home}\n")
+        started = json.loads(next(sessions.iterdir()).read_text())
+        self.assertEqual(started["argv"], ["--model", "some", "--name", "servant", "--settings", f"{ROOT}/claude/settings.json",
+                                           "--plugin-dir", f"{ROOT}/claude/plugin", "/servant:start"])
+        self.assertEqual(started["standalone"], "1")
+        p = subprocess.run([ROOT / "bin/servant", "bogus"], env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual((p.returncode, p.stderr[:14]), (2, "usage: servant"))
+
+    def same_start(self, zshrc="", zshenv="", home=None):
+        """A window of the standalone servant runs the user's startup files as any other window
+        does, with the same environment afterwards, and has the hooks on top."""
+        time.sleep(1)  # the zsh of an earlier window reads the same files
+        home = home or self.dir
+        home.mkdir(exist_ok=True)
+        trace = 'print -r -- "%s ${ZDOTDIR-unset} ${(t)ZDOTDIR-} $options[login]" >> $HOME/trace\n'
+        (self.dir / ".zshenv").write_text(trace % "zshenv" + "skip_global_compinit=1\n" + zshenv)
+        for name in ("zprofile", "zshrc", "zlogin"):
+            (home / f".{name}").write_text(trace % name + (zshrc if name == "zshrc" else ""))
+        with open(home / ".zlogin", "a") as f:
+            f.write("env | grep -v '^TMUX_PANE=' | sort >> $HOME/trace; print -r -- $HISTFILE >> $HOME/trace; : > $HOME/started\n")
+
+        def traced(start):
+            for name in ("trace", "started"):
+                (self.dir / name).unlink(missing_ok=True)
+            start()
+            self.until((self.dir / "started").exists, 10)
+            return (self.dir / "trace").read_text()
+
+        plain = traced(lambda: self.tmux("new-window", "-d", "-c", str(self.dir / "work"), "-n", "plain"))
+        self.env["SERVANT_STANDALONE"] = "1"
+        name = f"w-{len(self.names())}"
+        self.assertEqual(traced(lambda: self.new(name)), plain)
+        self.assertIn("zlogin", plain)
+        self.assertNotIn("SERVANT_", plain.replace("SERVANT_STATE_DIR", ""))
+        self.w("send", name, "--to", "zsh", text="echo $((40 + 2)) ${(t)_servant_zdotdir-}.; (exit 3)")
+        pane = self.worker(name)["pane"]
+        self.until(lambda: self.tmux("show-options", "-pqv", "-t", pane, "@servant-last").endswith(" 3"), 10)
+        self.assertIn("\n42 .", self.w("read", name))
+        return pane
+
+    def test_a_standalone_window_starts_like_any_other(self):
+        self.same_start()  # tmux has a ZDOTDIR
+        self.tmux("set-environment", "-t", "my work", "-r", "ZDOTDIR")  # removed for the session only
+        self.same_start()
+        self.tmux("set-environment", "-t", "my work", "-u", "ZDOTDIR")
+        self.tmux("set-environment", "-g", "-u", "ZDOTDIR")
+        self.same_start()
+
+    def test_a_standalone_window_starts_with_a_default_command(self):
+        self.tmux("set-option", "-g", "default-command", "${SHELL} -l")  # by way of a zsh that is not interactive
+        self.same_start()
+        self.tmux("set-environment", "-g", "-u", "ZDOTDIR")
+        self.same_start()
+        self.same_start(zshenv="ZDOTDIR=$HOME/z\n", home=self.dir / "z")
+
+    def test_a_standalone_window_follows_zshenv_to_another_directory(self):
+        self.tmux("set-environment", "-g", "-u", "ZDOTDIR")
+        self.same_start(zshenv="ZDOTDIR=$HOME/z\n", home=self.dir / "z")
+        self.same_start(zshenv="export ZDOTDIR=$HOME/z\nsetopt nounset ksharrays\n", home=self.dir / "z")
+
+    def test_a_standalone_window_goes_with_what_zshrc_does(self):
+        # Widgets of the user's own, set without add-zle-hook-widget, go on working.
+        self.same_start(zshrc="zle-line-init() { : > $HOME/mine }; zle -N zle-line-init\nprecmd() { true }\n")
+        self.assertTrue((self.dir / "mine").exists())
+        # A .zshrc that loads the plugin: it is loaded once.
+        pane = self.same_start(zshrc=f"source {ROOT}/servant.plugin.zsh\n")
+        self.tmux("send-keys", "-t", pane, "print -r -- n=${#${(M)precmd_functions:#_servant*}}", "Enter")
+        self.until(lambda: "\nn=1" in self.w("read", self.names()[-1]))
+
+    def test_the_message_tells_how_to_load_the_plugin(self):
+        self.tmux("new-window", "-d", "-n", "bare", "zsh -f")
+        time.sleep(1)
+        out = self.w("send", ":1", "--to", "zsh", "--adopt", "p", text="ls", code=5)
+        self.tmux("send-keys", "-t", ":1", re.search("`(source .*?)`", out)[1], "Enter")
+        time.sleep(1)
+        self.w("send", ":1", "--to", "zsh", "--adopt", "p", text="ls")
+
     def test_zsh_takes_a_command_and_reports_its_status(self):
         self.assertIn("1:a (w1) created", self.new())
         self.w("send", "a", "--to", "zsh", text="echo 'x  y' $((40 + 2)); (exit 3)")

@@ -35,29 +35,56 @@ servant が操作するのは、servant が作った window と、利用者が�
 - macOS または Linux
 - zsh 5.9 以降
 - tmux 3.2 以降
-- Python 3.9 以降
+- Python 3.9 以降。SQLite は 3.35.0 以降が必要です。Python のパッケージは要りません。
 - Claude Code。動作を確かめた版は 2.1.358 です。
 
 servant は、Claude Code の画面と、`~/.claude` にある session と会話の記録を読みます。どちらの形式も、Claude Code の更新で変わることがあります。形式が変わると、`servant-worker` は送信を中止してエラーを返します。
 
 ## インストール
 
-sheldon では、`~/.config/sheldon/plugins.toml` に次の 2 行を加えます。
+インストールの方法は 2 つあります。
 
-```toml
-[plugins.servant]
-github = "ktrysmt/servant"
+| | `.zshrc` を変えない方法 | plugin manager を使う方法 |
+|---|---|---|
+| servant が作る window | 使える | 使える |
+| 利用者が開いた zsh の window | window ごとに、先に plugin を読み込む | 使える |
+
+### `.zshrc` を変えない方法
+
+リポジトリを clone し、`bin/servant` を `PATH` にあるディレクトリに置きます。
+
+```sh
+git clone https://github.com/ktrysmt/servant ~/.local/share/servant
+mkdir -p ~/.local/bin && ln -s ~/.local/share/servant/bin/servant ~/.local/bin/servant
 ```
 
-ほかの plugin manager では、次のように書きます。
+servant が作る window では、利用者の zsh の起動ファイルが終わった後に、servant が plugin を読み込みます。起動ファイルの変更は要りません。clone の版は、`git pull` を実行するまで変わりません。
 
-| plugin manager | 書き方 |
+plugin を読み込んでいない zsh に、servant は何も入力しません。このような window を servant に任せるときは、先に window の中で次のコマンドを実行します。tmux-resurrect が復元した window と、`exec zsh` を実行した後の window でも同じです。
+
+```sh
+source ~/.local/share/servant/servant.plugin.zsh
+```
+
+### plugin manager を使う方法
+
+リポジトリの変更が気付かないうちに入らないように、版を commit で固定します。先に、最新の commit を取得します。
+
+```sh
+rev=$(git ls-remote https://github.com/ktrysmt/servant refs/heads/main | cut -f1)
+```
+
+続けて同じ shell で、使っている plugin manager のコマンドを実行します。
+
+| plugin manager | コマンド |
 |---|---|
-| zinit | `zinit light ktrysmt/servant` |
-| antidote | `.zsh_plugins.txt` に `ktrysmt/servant` |
-| plugin manager なし | clone したディレクトリの `servant.plugin.zsh` を `.zshrc` で `source` する |
+| sheldon | `sheldon add servant --github ktrysmt/servant --rev "$rev"` |
+| zinit | `echo "zinit ice ver'$rev'; zinit light ktrysmt/servant" >> ~/.zshrc` |
+| antidote | `echo "ktrysmt/servant pin:$rev" >> ~/.zsh_plugins.txt` |
 
-インストールより前から開いている zsh では、`exec zsh` を実行して plugin を読み込みます。plugin を読み込んでいない zsh に、servant は何も入力しません。
+更新するときは、コマンドが書き込んだファイルの commit を書き換えます。
+
+インストールより前から開いている zsh では、`exec zsh` を実行して plugin を読み込みます。
 
 ## 使い方
 

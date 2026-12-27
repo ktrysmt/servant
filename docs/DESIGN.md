@@ -5,6 +5,8 @@
 | 部分 | ファイル |
 |---|---|
 | zsh の hook と `servant` コマンドの定義 | `servant.plugin.zsh`、`functions/servant` |
+| plugin を読み込んでいない zsh で使う `servant` コマンド | `bin/servant` |
+| `bin/servant` で起動したときの、window の zsh の起動 | `zdotdir/.zshenv` |
 | 専用コマンド `servant-worker` | `claude/plugin/bin/servant-worker` |
 | servant への指示 | `claude/plugin/skills/start/SKILL.md` |
 | 利用者が打つ `/servant:new` と `/servant:next` | `claude/plugin/skills/new`、`claude/plugin/skills/next` |
@@ -99,7 +101,7 @@ tmux と `servant-worker` では、`%2` は pane の ID です。window の番�
 | pane が copy mode である | 利用者が画面を読んでいるおそれがある |
 | tmux セッションの最後の window である | tmux セッションも終わり、接続中の端末が tmux から切り離される |
 
-- 条件を無視して閉じるオプションは、用意していません。`/clear` を避けるオプションを servant が自分の判断で使った例が、「自動で送る依頼」にあるためです。`servant.plugin.zsh` を読み込んでいない zsh では、利用者が `exec zsh` を実行するか、自分で window を閉じます。
+- 条件を無視して閉じるオプションは、用意していません。`/clear` を避けるオプションを servant が自分の判断で使った例が、「自動で送る依頼」にあるためです。`servant.plugin.zsh` を読み込んでいない zsh では、`servant-worker` が示す `source` のコマンドを利用者が実行するか、利用者が自分で window を閉じます。
 - 閉じるときは、文字を入力せずに `tmux kill-pane` を実行します。`/exit` や `exit` を入力する方法では、入力してから終わるまでの間に状態が変わります。`claude` だけが終わって window が残ることもあります。
 - 閉じる対象は、window ではなく pane の ID で指定します。window の pane が 1 つなら、window も閉じます。利用者が分割して増やした pane があれば、ワーカーの pane だけを閉じ、window は残します。根拠は `man tmux` の `kill-pane` です。
 - 状態は 2 回確かめます。1 回目の後に会話を台帳へ保存し、2 回目の直後に閉じます。1 回目と 2 回目の間に会話が進んでいれば、閉じません。2 回目の確認と `tmux kill-pane` の間に利用者が打った文字は、検知できません。
@@ -258,6 +260,24 @@ zsh の入力行は、画面からは見分けられません。プロンプト�
 - 文字数が変わらない間は書きません。書くときも、外部のコマンドは起動しません。
 - `servant.plugin.zsh` を読み込んでいない zsh には、`servant-worker send` は何も入力しません。
 - 指示文を貼った後の文字数が指示文と一致したときだけ、Enter を送ります。
+
+### `.zshrc` を変えずに hook を読み込む
+
+`bin/servant` で起動した servant は、新しい window の zsh に `servant.plugin.zsh` を読み込ませます。利用者が `.zshrc` を変えずに済むようにするためです。plugin の `servant` 関数で起動した servant は、この仕組みを使いません。
+
+1. `bin/servant` は、環境変数 `SERVANT_STANDALONE` を設定して `claude` を起動します。
+2. `servant-worker` は、`SERVANT_STANDALONE` があれば、`ZDOTDIR` を `zdotdir` に差し替えて window を作ります。window が本来受け取る `ZDOTDIR` は、`SERVANT_USER_ZDOTDIR` で渡します。
+3. zsh は `zdotdir/.zshenv` を読みます。`zdotdir/.zshenv` は、最初に `ZDOTDIR` を本来の値に戻し、利用者の `.zshenv` を読み込みます。
+4. zsh は、残りの起動ファイルを利用者のディレクトリから読みます。
+5. 最初のプロンプトの直前に、`precmd` の hook が `servant.plugin.zsh` を読み込みます。`.zshrc` が読み込み済みなら、何もしません。
+
+- `servant.plugin.zsh` を `.zshrc` より後に読むのは、`.zshrc` が `zle -N zle-line-init` のように widget を置き換えることがあるためです。
+- tmux は `default-command` を `$SHELL -c` で実行します。`zdotdir/.zshenv` は、対話用でない zsh では差し替えを次の zsh に引き継ぎます。
+- 次の場合は hook を読み込めません。`servant-worker` は window に何も入力せず、読み込むコマンドを示します。
+  - `/etc/zshenv` が `ZDOTDIR` を設定する。
+  - `.zshrc` が `precmd_functions` を丸ごと置き換える。
+  - 利用者が window で `exec zsh` を実行した。
+  - tmux-resurrect が window を復元した。
 
 ### 1 回の Bash で命令する
 

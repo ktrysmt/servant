@@ -148,7 +148,8 @@ It prints `order <n> goes out by itself: the context is 43% full, a handoff and 
 first`, and that is a success: see "Orders that go out by themselves".
 
 Exit 5 with `it has not loaded servant.plugin.zsh` means a zsh that was open before the plugin
-was installed, or a command inside zsh. For the first, the user runs `exec zsh` there.
+was installed or that the user opened without it, or a command inside zsh. For a zsh, the user runs
+the `source` command from the message there.
 
 ## Orders for later
 
@@ -319,8 +320,8 @@ is starting or has a command in the background; a command runs in zsh, also a st
 one; there is unsent text; the pane is in copy mode; the window is the last one of its tmux session; or
 the conversation cannot be stored. Tell the user. Never clear the way yourself: do not drop the order, end
 the command or send `/exit` to get a window closed, unless the user asks for that. With `it has not
-loaded servant.plugin.zsh`, nobody can tell whether there is unsent text: the user runs `exec zsh`
-there, or closes the window themselves.
+loaded servant.plugin.zsh`, nobody can tell whether there is unsent text: the user runs
+the `source` command from the message there, or closes the window themselves.
 
 The yes is for the state the user knew. When the worker has done other work since, ask again.
 

@@ -52,6 +52,8 @@ from pathlib import Path
 STATE = Path(os.environ.get("SERVANT_STATE_DIR")
              or Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "servant")
 DB = STATE / "servant.db"
+ROOT = Path(__file__).resolve().parents[3]
+LOAD_PLUGIN = f"source {shlex.quote(str(ROOT / 'servant.plugin.zsh'))}"  # for the user to run in a zsh without it
 SESSIONS = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
 HANDOFFS = Path(os.environ.get("SERVANT_HANDOFF_DIR") or STATE / "handoffs")
 CONTEXT = Path(os.environ.get("SERVANT_CONTEXT_DIR") or STATE / "context")  # written by bin/servant-context
@@ -1118,7 +1120,8 @@ def examine(con, window, to, profile=None, after_user_input=False, after=None):
     draft = (claude_input if to == "claude" else zsh_input)(pane)
     if draft is None:
         refuse("the input line of claude is not on the screen" if to == "claude" else
-               "zsh reports no input line: a command runs inside it, or it has not loaded servant.plugin.zsh")
+               "zsh reports no input line: a command runs inside it, or it has not loaded servant.plugin.zsh, "
+               f"which `{LOAD_PLUGIN}` there does")
     if draft:
         refuse(f"there is unsent text in the input line: {draft[:80] if to == 'claude' else f'{draft} characters'}")
     # Before the adoption, everything there was typed by the user, who then gave this order.
@@ -1452,6 +1455,20 @@ def cmd_new(a):
         send(window["pane_id"], text, "claude", changes={"report": int(a.report)})
 
 
+def startup(session):
+    """More arguments for new-window. Started by bin/servant: the user's .zshrc may not load
+    servant.plugin.zsh, so the new zsh does it by way of zdotdir/.zshenv."""
+    if not os.environ.get("SERVANT_STANDALONE"):
+        return []
+    args = ["-e", f"ZDOTDIR={ROOT / 'zdotdir'}"]
+    for scope in (["-t", f"={session}"], ["-g"]):  # what the window would have had, in the order of tmux
+        p = subprocess.run(["tmux", "show-environment", *scope, "ZDOTDIR"], capture_output=True, text=True, timeout=10)
+        if p.returncode == 0:  # "-ZDOTDIR": removed for this session
+            name, _, value = p.stdout.rstrip("\n").partition("=")
+            return args + (["-e", f"SERVANT_USER_ZDOTDIR={value}"] if name == "ZDOTDIR" else [])
+    return args
+
+
 def create(name, directory, *about, resume=None):
     """A new worker window at a zsh prompt; `resume` is the claude session it is to continue."""
     with ledger() as con:
@@ -1460,8 +1477,9 @@ def create(name, directory, *about, resume=None):
         wid = insert(con, name, directory, "servant", *about)
         con.execute("UPDATE workers SET claude_session = ?, claude_dir = ? WHERE id = ?", (resume, resume and directory, wid))
         # -d: never take the user's focus.
-        pane = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={home_session()}:",
-                    "-c", directory, "-n", name)
+        session = home_session()
+        pane = tmux("new-window", "-d", "-P", "-F", "#{pane_id}", "-t", f"={session}:",
+                    "-c", directory, "-n", name, *startup(session))
         try:
             mark(con, pane, wid)
             # In case the new shell renamed the window before @manual-rename was set.
@@ -1848,7 +1866,7 @@ def closable(con, key):
     if draft is None:
         refuse("the input line of claude is not on the screen" if session else
                "zsh reports no input line, so there may be unsent text: a command runs inside it, or it has not loaded "
-               "servant.plugin.zsh, which `exec zsh` there does")
+               f"servant.plugin.zsh, which `{LOAD_PLUGIN}` there does")
     if draft:
         refuse(f"there is unsent text in the input line: {draft[:80] if session else f'{draft} characters'}")
     note_session(con, r["id"], pane, procs)
