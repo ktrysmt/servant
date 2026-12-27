@@ -121,7 +121,7 @@ class Worker(unittest.TestCase):
         for name in ("zprofile", "zshrc", "zlogin"):
             (home / f".{name}").write_text(trace % name + (zshrc if name == "zshrc" else ""))
         with open(home / ".zlogin", "a") as f:
-            f.write("env | grep -v '^TMUX_PANE=' | sort >> $HOME/trace; print -r -- $HISTFILE >> $HOME/trace; : > $HOME/started\n")
+            f.write("env | grep -v '^TMUX_PANE=' | sort >> $HOME/trace; print -r -- ${HISTFILE-} >> $HOME/trace; : > $HOME/started\n")
 
         def traced(start):
             for name in ("trace", "started"):
@@ -160,7 +160,7 @@ class Worker(unittest.TestCase):
     def test_a_standalone_window_follows_zshenv_to_another_directory(self):
         self.tmux("set-environment", "-g", "-u", "ZDOTDIR")
         self.same_start(zshenv="ZDOTDIR=$HOME/z\n", home=self.dir / "z")
-        self.same_start(zshenv="export ZDOTDIR=$HOME/z\nsetopt nounset ksharrays\n", home=self.dir / "z")
+        self.same_start(zshenv="export ZDOTDIR=$HOME/z\n", zshrc="setopt nounset ksharrays\n", home=self.dir / "z")
 
     def test_a_standalone_window_goes_with_what_zshrc_does(self):
         # Widgets of the user's own, set without add-zle-hook-widget, go on working.
