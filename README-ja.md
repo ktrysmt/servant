@@ -115,12 +115,17 @@ window の Claude Code のコンテキスト使用率が 40% 以上のとき、s
 
 ### tmux の表示
 
-`tmux.conf` に次の 2 行を加えると、servant が管理する window の名前の前に `+` が付きます。
+servant が管理する window には、ステータスラインの名前の前に `+` が付きます。`tmux.conf` の変更は要りません。記号は、`.zshenv` の環境変数 `SERVANT_WINDOW_MARK` で変えられます。
 
-```tmux
-set -g window-status-format         '#I:#{?@servant-window,+,}#W#F'
-set -g window-status-current-format '#I:#{?@servant-window,+,}#W#F'
+```sh
+export SERVANT_WINDOW_MARK='*'                          # 別の文字にする
+export SERVANT_WINDOW_MARK='#[fg=yellow]+#[default]'    # 色を付ける
+export SERVANT_WINDOW_MARK=                             # 記号を付けない
 ```
+
+変更は、新しく開いた zsh で servant を起動し直すと反映されます。
+
+記号の位置を自分で決めるには、`tmux.conf` の `window-status-format` と `window-status-current-format` に `#{@servant-mark}` を書きます。`@servant-mark` か `@servant-window` を含む書式に、servant は記号を足しません。以前の README にあった `#{?@servant-window,+,}` を書いたままだと、`SERVANT_WINDOW_MARK` は効きません。
 
 ### tmux-resurrect
 
@@ -139,6 +144,7 @@ set -g @resurrect-hook-post-restore-all '~/.local/share/sheldon/repos/github.com
 |---|---|---|
 | `SERVANT_STATE_DIR` | `~/.local/state/servant` | 記録を置くディレクトリ。`XDG_STATE_HOME` にも従う |
 | `SERVANT_TMUX_SESSION` | servant が動いている tmux セッション | 新しい window を作り、`%2` の番号を読む tmux セッション |
+| `SERVANT_WINDOW_MARK` | `+` | servant が管理する window の名前の前に出す記号。空にすると出さない |
 | `SERVANT_HANDOFF_PERCENT` | `40` | 引き継ぎを始めるコンテキスト使用率 |
 | `SERVANT_HANDOFF_PROMPT` | 内蔵の文 | 引き継ぎのファイルを書かせる文。`{path}` がファイルのパスに変わる |
 | `SERVANT_HANDOFF_DIR` | 記録のディレクトリの `handoffs` | 引き継ぎのファイルを置くディレクトリ |

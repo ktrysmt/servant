@@ -2,6 +2,7 @@
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -265,6 +266,56 @@ class Worker(unittest.TestCase):
         self.assertEqual(self.worker("a")["state"], "no window")
         run("restore")
         self.assertEqual(self.worker("a")["state"], "zsh")
+        self.assertEqual(self.shown(self.worker("a")["pane"]), "1:+a")
+
+    def shown(self, window, current=False):
+        """The window as the status line shows it."""
+        return self.tmux("display-message", "-p", "-t", window, "#{T:window-status-%sformat}" % ("current-" if current else ""))
+
+    def test_the_mark_in_the_status_line_needs_no_tmux_conf(self):
+        self.new()
+        pane, home = self.worker("a")["pane"], self.env["TMUX_PANE"]
+        self.assertEqual((self.shown(pane), self.shown(pane, True)), ("1:+a", "1:+a"))
+        self.assertEqual(self.shown(home), "0:home*")
+        self.assertIn("a", self.names())
+        for text in ("-", "● ", "%H", "#W", "a,b}", ";", "#[fg=red]w#[default]"):
+            self.env["SERVANT_WINDOW_MARK"] = text
+            self.w("list")
+            self.assertEqual(self.shown(pane), f"1:{text}a")
+        self.env["SERVANT_WINDOW_MARK"] = ""
+        self.w("list")
+        self.assertEqual(self.tmux("show-options", "-w", "-t", pane), "@manual-rename 1\n@servant-window 1\nautomatic-rename off")
+        self.w("new", "b", "--dir", str(self.dir / "work"), "--purpose", "test")
+        self.assertEqual(self.shown(self.worker("b")["pane"]), "2:b")
+        del self.env["SERVANT_WINDOW_MARK"]
+        self.w("list")
+        self.assertEqual(self.shown(pane), "1:+a")
+        self.w("release", "a")
+        self.assertEqual(self.tmux("show-options", "-w", "-t", pane), "@manual-rename 1\nautomatic-rename off")
+
+    def test_the_mark_follows_the_format_of_the_user(self):
+        self.new()
+        pane, mark = self.worker("a")["pane"], "#{@servant-mark}"
+        for theme, expected in (
+                ("#I:#W#F;", f"#I:{mark}#W#F;"),
+                ("#I ##W #{=5:window_name}", f"#I ##W {mark}#{{=5:window_name}}"),
+                ("#I:#{?#{m:#W,zsh},#(basename (x) #{pane_current_path}),#W}#F", f"#I:{mark}#{{?#{{m:#W,zsh}},#(basename (x) #{{pane_current_path}}),#W}}#F"),
+                ("#[fg=#{?#{m:s*,#W},red,blue}]#I #(echo (#I) #W)", f"#[fg=#{{?#{{m:s*,#W}},red,blue}}]#I {mark}#(echo (#I) #W)"),
+                ("#I window_name", f"{mark}#I window_name"),
+                ("", mark)):
+            self.tmux("set-option", "-gw", "window-status-format", re.sub(";$", r"\;", theme))
+            self.w("list")
+            self.assertEqual(self.tmux("show-options", "-wv", "-t", pane, "window-status-format"), expected)
+            self.assertEqual(self.tmux("show-options", "-gwv", "window-status-format"), theme)
+        # A format that has a mark of servant already is shown as it is.
+        for theme, expected in (("#I:#{?@servant-window,!,}#W", "1:!a"), (f"{mark}#I:#W", "+1:a")):
+            self.tmux("set-option", "-gw", "window-status-format", theme)
+            self.w("list")
+            self.assertEqual(self.tmux("show-options", "-wqv", "-t", pane, "window-status-format"), "")
+            self.assertEqual(self.shown(pane), expected)
+        self.tmux("set-option", "-w", "-t", pane, "window-status-format", "mine")
+        self.w("release", "a")
+        self.assertEqual(self.shown(pane), "mine")
 
     def test_a_window_closed_after_the_last_save_comes_back_as_a_worker(self):
         self.new()
@@ -417,7 +468,7 @@ class Worker(unittest.TestCase):
         mine = self.tmux("split-window", "-d", "-P", "-F", "#{pane_id}", "-t", pane)
         self.assertIn("the window stays open with its other panes", self.w("close", "a"))
         self.assertEqual(self.tmux("list-panes", "-t", mine, "-F", "#{pane_id}"), mine)
-        self.assertEqual(self.tmux("show-options", "-wqv", "-t", mine, "@servant-window"), "")
+        self.assertEqual(self.tmux("show-options", "-w", "-t", mine), "@manual-rename 1\nautomatic-rename off")
         self.assertEqual(self.w("list"), "no workers\n")
 
     def test_close_looks_again_right_before_the_end(self):

@@ -57,6 +57,9 @@ HANDOFFS = Path(os.environ.get("SERVANT_HANDOFF_DIR") or STATE / "handoffs")
 CONTEXT = Path(os.environ.get("SERVANT_CONTEXT_DIR") or STATE / "context")  # written by bin/servant-context
 LINES = STATE / "zle"  # written by servant.plugin.zsh: characters in the input line of each zsh
 INSTRUCTIONS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "servant" / "instructions.md"
+WINDOW_MARK = os.environ.get("SERVANT_WINDOW_MARK", "+")  # before the name of a worker's window in the status line; "": none
+STATUS_FORMATS = ("window-status-format", "window-status-current-format")
+SHOW_MARK = "#{@servant-mark}"  # tmux takes nothing in the value of a user option for a format, whatever the user chose
 NAME_WIDTH = 16  # a short name of 3, the slash, and 12 for the work
 SEP = "\x1f"
 NOT_READY, USER_TYPED, UNSURE = 5, 6, 7
@@ -509,6 +512,7 @@ def sync(con):
         if pane["window_name"] != r["name"]:
             con.execute("UPDATE workers SET name = ? WHERE id = ?", (pane["window_name"], r["id"]))
             log(con, r["id"], "renamed-by-user", f"{r['name']} -> {pane['window_name']}")
+    show_mark({p["window_id"] for p in panes.values()})
     return panes
 
 
@@ -526,13 +530,67 @@ def refuse_taken(name):
             die(f"window {index} is already named {name}", 4)
 
 
+def with_mark(status_format):
+    """The format with SHOW_MARK before the window name, or at its start when it has no name.
+    Never inside #{...} or #(...): the name may be compared there, or be an argument. A name
+    inside #[...] only chooses a style."""
+    ends, start = [], 0  # what closes each open bracket, and where the outermost one is
+    for m in re.finditer(r"#[{([]|#[#,:}]|[()}\]]|#W|\bwindow_name\b", status_format):
+        token = m[0]
+        if token in ("#{", "#(", "#[") or (token == "(" and ends[-1:] == [")"]):
+            start = start if ends else m.start()
+            ends.append({"{": "}", "(": ")", "[": "]"}[token[-1]])
+        elif ends and token == ends[-1]:
+            ends.pop()
+        elif "]" not in ends and (token == "#W" or (token == "window_name" and ends)):
+            at = start if ends else m.start()
+            return status_format[:at] + SHOW_MARK + status_format[at:]
+    return SHOW_MARK + status_format
+
+
+def show_mark(windows, text=WINDOW_MARK):
+    """Show the text before the names of these windows in the status line; "" takes it away.
+
+    tmux.conf needs nothing for it: each window gets formats of its own, made from the global
+    ones, which stay as they are. sync() calls this every time, since the global ones change with
+    a theme or a reloaded tmux.conf. Left alone are global formats that show a mark of servant
+    themselves, and a format the user gave to a window. No error matters: it is only for the eye.
+    """
+    if not windows:
+        return
+    changes = []
+
+    def put(window, option, value):
+        # A ';' at the end of an argument would separate two commands.
+        value = [re.sub(r";$", r"\\;", value)] if value else []
+        changes.extend((";", "set-option", "-w" if value else "-wu", "-t", window, option, *value))
+
+    with contextlib.suppress(Died, ValueError), contextlib.redirect_stderr(io.StringIO()):
+        shared = [tmux("show-options", "-gwv", option) for option in STATUS_FORMATS]
+        for line in set(tmux("list-windows", "-a", "-F", SEP.join(
+                ("#{window_id}", SHOW_MARK, *("#{%s}" % option for option in STATUS_FORMATS)))).split("\n")):
+            window, shown, *formats = line.split(SEP)
+            if window not in windows:
+                continue
+            if shown != text:
+                put(window, "@servant-mark", text)
+            for option, plain, now in zip(STATUS_FORMATS, shared, formats):
+                wanted = with_mark(plain) if text and "@servant-" not in plain else plain
+                if now != wanted and (now == plain or SHOW_MARK in now):
+                    put(window, option, wanted if wanted != plain else "")
+        if changes:
+            tmux(*changes[1:])
+
+
 def mark(con, pane, wid):
-    # @servant-window is for the status line only. The mark that decides ownership is a
-    # pane option: a window option would also match panes the user splits off.
+    # @servant-window is only for a status line that the user writes in tmux.conf. The mark that
+    # decides ownership is a pane option: a window option would also match panes the user splits off.
     tmux("set-option", "-p", "-t", pane, "@servant-id", f"w{wid}", ";",
          "set-option", "-w", "-t", pane, "@servant-window", "1", ";",
          "set-option", "-w", "-t", pane, "@manual-rename", "1")
-    con.execute("UPDATE workers SET server = ? WHERE id = ?", (server_of(pane_of(pane)), wid))
+    marked = pane_of(pane)
+    con.execute("UPDATE workers SET server = ? WHERE id = ?", (server_of(marked), wid))
+    show_mark({marked["window_id"]})
 
 
 def insert(con, name, directory, origin, purpose, url="", next_step=""):
@@ -1701,10 +1759,11 @@ def cmd_release(a):
 
 
 def unmark_window(pane, panes):
-    """More arguments for tmux(), for when the worker's pane is one no longer: the mark for the
-    status line goes too, unless another worker is in the window."""
+    """For when the worker's pane is one no longer: take the mark off the status line, and return
+    more arguments for tmux() that end @servant-window. Nothing while another worker is in the window."""
     if any(p["window_id"] == pane["window_id"] and p is not pane for p in panes.values()):
         return []
+    show_mark({pane["window_id"]}, "")
     return [";", "set-option", "-wu", "-t", pane["window_id"], "@servant-window"]
 
 

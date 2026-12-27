@@ -115,12 +115,17 @@ When the Claude Code in a window has used 40% or more of its context, the servan
 
 ### tmux display
 
-Add these two lines to `tmux.conf` to show a `+` before the name of each window the servant manages.
+The status line shows a `+` before the name of each window the servant manages. `tmux.conf` needs no change. To change the mark, set the environment variable `SERVANT_WINDOW_MARK` in `.zshenv`.
 
-```tmux
-set -g window-status-format         '#I:#{?@servant-window,+,}#W#F'
-set -g window-status-current-format '#I:#{?@servant-window,+,}#W#F'
+```sh
+export SERVANT_WINDOW_MARK='*'                          # another character
+export SERVANT_WINDOW_MARK='#[fg=yellow]+#[default]'    # with a color
+export SERVANT_WINDOW_MARK=                             # no mark
 ```
+
+The change takes effect when you restart the servant in a newly opened zsh.
+
+To choose where the mark goes, write `#{@servant-mark}` in `window-status-format` and `window-status-current-format` in `tmux.conf`. servant adds no mark to a format that contains `@servant-mark` or `@servant-window`. If you still have `#{?@servant-window,+,}` from an earlier README, `SERVANT_WINDOW_MARK` has no effect.
 
 ### tmux-resurrect
 
@@ -139,6 +144,7 @@ set -g @resurrect-hook-post-restore-all '~/.local/share/sheldon/repos/github.com
 |---|---|---|
 | `SERVANT_STATE_DIR` | `~/.local/state/servant` | Directory for the records. `XDG_STATE_HOME` is also respected |
 | `SERVANT_TMUX_SESSION` | The tmux session the servant runs in | The tmux session where new windows are created and where numbers such as `%2` are looked up |
+| `SERVANT_WINDOW_MARK` | `+` | Mark before the name of each window the servant manages. Empty for no mark |
 | `SERVANT_HANDOFF_PERCENT` | `40` | Context usage at which the handoff starts |
 | `SERVANT_HANDOFF_PROMPT` | Built-in text | Prompt that asks for the handoff file. `{path}` is replaced with the path of the file |
 | `SERVANT_HANDOFF_DIR` | `handoffs` in the records directory | Directory for the handoff files |
