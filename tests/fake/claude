@@ -22,6 +22,7 @@ def status(value):
     FILE.parent.mkdir(parents=True, exist_ok=True)
     FILE.write_text(json.dumps({"sessionId": session, "status": value, "cwd": os.getcwd(), "kind": "interactive",
                                 "name": name, "tmux": "0:@0." + os.environ["TMUX_PANE"], "argv": sys.argv[1:],
+                                "standalone": os.environ.get("SERVANT_STANDALONE"),
                                 "statusUpdatedAt": time.time() * 1000}))
 
 

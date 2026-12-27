@@ -1,0 +1,10 @@
+#!/usr/bin/env zsh
+# The servant command for a zsh that has not loaded servant.plugin.zsh: nothing has to be in
+# .zshrc. Same arguments as the function, see functions/servant.
+
+# In the windows it creates, servant-worker then has zsh load the hooks through zdotdir/.zshenv.
+export SERVANT_STANDALONE=1
+_servant_root=${0:A:h:h}
+(( $+functions[servant] )) && unfunction servant  # one from .zshenv
+autoload -Uz $_servant_root/functions/servant
+servant "$@"
