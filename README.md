@@ -1,22 +1,24 @@
 # servant
 
-servant は、1 つの Claude Code から、tmux の各 window で動く Claude Code や zsh に作業を任せる zsh plugin です。利用者は servant とだけ会話します。servant は window を作って指示を送り、終わった作業の結果を報告します。
+English | [日本語](README-ja.md)
+
+servant is a zsh plugin that lets one Claude Code hand work to the Claude Code and zsh running in your other tmux windows. You talk only to the servant. It creates windows, sends them instructions, and reports the results when the work is done.
 
 ```mermaid
 flowchart TB
-  user["利用者"]
-  servant["servant<br>利用者と会話する Claude Code"]
+  user["You"]
+  servant["servant<br>the Claude Code you talk to"]
   a["window 1<br>Claude Code"]
   b["window 2<br>Claude Code"]
   c["window 3<br>zsh"]
 
-  user -->|依頼| servant
-  servant -->|指示| a
-  servant -->|指示| b
-  servant -->|コマンド| c
-  a -->|結果| servant
-  b -->|結果| servant
-  c -->|終了コード| servant
+  user -->|request| servant
+  servant -->|instruction| a
+  servant -->|instruction| b
+  servant -->|command| c
+  a -->|result| servant
+  b -->|result| servant
+  c -->|exit code| servant
 
   classDef person fill:#4a5568,stroke:#718096,color:#e2e8f0
   classDef core fill:#3d5a6c,stroke:#5f7f92,color:#e2e8f0
@@ -26,79 +28,79 @@ flowchart TB
   class a,b,c out
 ```
 
-servant が操作するのは、servant が作った window と、利用者が名指しで任せた window だけです。書きかけの文がある window や、作業中の window には何も入力しません。
+The servant only operates windows it created and windows you explicitly handed to it. It types nothing into a window that holds a half-written prompt or is busy.
 
-## 必要なもの
+## Requirements
 
-- macOS または Linux
-- zsh 5.9 以降
-- tmux 3.2 以降
-- Python 3.9 以降
-- Claude Code。動作を確かめた版は 2.1.358 です。
+- macOS or Linux
+- zsh 5.9 or later
+- tmux 3.2 or later
+- Python 3.9 or later
+- Claude Code. Tested with version 2.1.358.
 
-servant は、Claude Code の画面と、`~/.claude` にある session と会話の記録を読みます。どちらの形式も、Claude Code の更新で変わることがあります。形式が変わると、`servant-worker` は送信を中止してエラーを返します。
+servant reads the Claude Code screen, and the session and conversation records under `~/.claude`. A Claude Code update can change either format. When that happens, `servant-worker` stops sending and returns an error.
 
-## インストール
+## Installation
 
-sheldon では、`~/.config/sheldon/plugins.toml` に次の 2 行を加えます。
+With sheldon, add these two lines to `~/.config/sheldon/plugins.toml`.
 
 ```toml
 [plugins.servant]
 github = "ktrysmt/servant"
 ```
 
-ほかの plugin manager では、次のように書きます。
+With other plugin managers:
 
-| plugin manager | 書き方 |
+| Plugin manager | How to install |
 |---|---|
 | zinit | `zinit light ktrysmt/servant` |
-| antidote | `.zsh_plugins.txt` に `ktrysmt/servant` |
-| plugin manager なし | clone したディレクトリの `servant.plugin.zsh` を `.zshrc` で `source` する |
+| antidote | Add `ktrysmt/servant` to `.zsh_plugins.txt` |
+| None | Clone the repository and `source` its `servant.plugin.zsh` from `.zshrc` |
 
-インストールより前から開いている zsh では、`exec zsh` を実行して plugin を読み込みます。plugin を読み込んでいない zsh に、servant は何も入力しません。
+In any zsh that was already open before the installation, run `exec zsh` to load the plugin. The servant types nothing into a zsh that has not loaded the plugin.
 
-## 使い方
+## Usage
 
-tmux の中で `servant` を実行します。初回は、Claude Code が作業ディレクトリを信頼するかを尋ねます。
+Run `servant` inside tmux. The first time, Claude Code asks whether you trust the working directory.
 
-| コマンド | 動作 |
+| Command | What it does |
 |---|---|
-| `servant` | servant を起動する。起動済みなら、servant の window に移動する |
-| `servant --model sonnet` | モデルを指定して servant を起動する。ほかの window の Claude Code には影響しない |
-| `servant list` | servant が管理する window と状態を表示する |
+| `servant` | Starts the servant, or switches to its window if it is already running |
+| `servant --model sonnet` | Starts the servant with the given model. Claude Code in other windows is not affected |
+| `servant list` | Lists the windows the servant manages and their states |
 
-servant との会話では、普段の文のほかに次の書き方を使えます。`%2` は、tmux のステータスラインに出る window の番号です。
+When talking to the servant, you can use the following forms as well as ordinary sentences. `%2` is the window number shown in the tmux status line.
 
-| 入力 | 動作 |
+| Input | What it does |
 |---|---|
-| `%2 はどうなってる?` | window 2 の画面を読んで答える |
-| `%2 でテストも直して` | window 2 に指示を送る。以後、servant が window 2 を管理する |
-| `%2 を閉じて` | servant が管理する window 2 を閉じる |
-| `/servant:new @~/src/app テストを直して` | 新しい window で Claude Code を起動し、依頼を原文のまま送る |
-| `/servant:next %2 次は README を直して` | window 2 の作業が終わるのを待ち、`/clear` してから依頼を送る |
+| `How is %2 going?` | Reads the screen of window 2 and answers |
+| `Have %2 fix the tests too` | Sends the instruction to window 2. The servant manages window 2 from then on |
+| `Close %2` | Closes window 2, if the servant manages it |
+| `/servant:new @~/src/app Fix the tests` | Starts Claude Code in a new window and sends the request verbatim |
+| `/servant:next %2 Now fix the README` | Waits for window 2 to finish its work, runs `/clear`, then sends the request |
 
-`/clear` の前と、Claude Code が動く window を閉じる前に、最後の回答の全文を保存します。「さっきの回答をファイルに出して」や「前の会話を開き直して」と頼めます。
+The servant saves the full text of the last answer before it runs `/clear` and before it closes a window running Claude Code. You can ask it to "write that last answer to a file" or "reopen the previous conversation".
 
-servant は、作業中の window、書きかけの文がある window、送信待ちの依頼がある window を閉じません。zsh だけが動いている window を閉じると、画面の内容は残りません。
+The servant does not close a window that is busy, holds a half-written prompt, or has a request waiting to be sent. When it closes a window running only zsh, the screen contents are lost.
 
-## 許可の範囲
+## Permissions
 
-servant は、`servant-worker` というコマンドを、許可を尋ねずに実行します。`servant-worker` は window に文を入力できるので、window の Claude Code に許可した操作は、servant の指示でも実行されます。push、apply、削除、外部への投稿を指示する前に利用者へ尋ねるように、servant には指示しています。window を閉じてよいかも、window ごとに利用者へ尋ねるように指示しています。尋ねるかどうかを決めるのはモデルなので、強制力はありません。止めたい操作は、Claude Code の設定の `permissions.deny` に書いてください。
+The servant runs a command named `servant-worker` without asking for permission. `servant-worker` can type into windows, so anything you have allowed the Claude Code in a window to do can also be triggered by the servant. The servant is instructed to ask you before it tells a window to push, apply, delete, or post to an external service. It is also instructed to ask you, window by window, before closing one. The model decides whether to ask, so none of this is enforced. Put any operation you want to block in `permissions.deny` in your Claude Code settings.
 
-## 設定
+## Configuration
 
-### servant への追加の指示
+### Extra instructions for the servant
 
-`~/.config/servant/instructions.md` に書いた文を、servant は起動時に読みます。window の名前に使うディレクトリの略称や、報告の書き方を指定できます。
+The servant reads `~/.config/servant/instructions.md` when it starts. Use it to set the short directory names used in window names, or how the servant reports.
 
 ```markdown
 - Short names of directories: `web` = my-company-website, `api` = my-company-backend
 - Report in Japanese.
 ```
 
-### コンテキストが埋まったときの引き継ぎ
+### Handoff when the context fills up
 
-window の Claude Code のコンテキスト使用率が 40% 以上のとき、servant は、会話の要点をファイルに書かせ、`/clear` してから次の指示を送ります。使用率は、Claude Code の status line だけが受け取ります。引き継ぎを使うには、`~/.claude/settings.json` の `statusLine` で、自分のコマンドの前に `servant-context` を置きます。sheldon でインストールした場合の例です。
+When the Claude Code in a window has used 40% or more of its context, the servant has it write the key points of the conversation to a file, runs `/clear`, and then sends the next instruction. Claude Code passes the context usage only to its status line. To use the handoff, put `servant-context` in front of your own command in `statusLine` in `~/.claude/settings.json`. This example assumes an installation with sheldon.
 
 ```json
 {
@@ -109,11 +111,11 @@ window の Claude Code のコンテキスト使用率が 40% 以上のとき、s
 }
 ```
 
-`servant-context` は、受け取った入力をそのまま次のコマンドに渡します。`servant-context` を置かなければ、servant は引き継ぎをせずに、今の会話へ指示を送ります。
+`servant-context` passes its input through to the next command unchanged. Without `servant-context`, the servant skips the handoff and sends instructions to the current conversation.
 
-### tmux の表示
+### tmux display
 
-`tmux.conf` に次の 2 行を加えると、servant が管理する window の名前の前に `+` が付きます。
+Add these two lines to `tmux.conf` to show a `+` before the name of each window the servant manages.
 
 ```tmux
 set -g window-status-format         '#I:#{?@servant-window,+,}#W#F'
@@ -122,39 +124,39 @@ set -g window-status-current-format '#I:#{?@servant-window,+,}#W#F'
 
 ### tmux-resurrect
 
-`tmux.conf` に次の 2 行を加えると、tmux を再起動した後も、servant は復元した window の管理を続けます。
+Add these two lines to `tmux.conf` to have the servant keep managing the restored windows after tmux restarts.
 
 ```tmux
 set -g @resurrect-hook-post-save-layout '~/.local/share/sheldon/repos/github.com/ktrysmt/servant/bin/servant-resurrect save'
 set -g @resurrect-hook-post-restore-all '~/.local/share/sheldon/repos/github.com/ktrysmt/servant/bin/servant-resurrect restore "$(last_resurrect_file)"'
 ```
 
-### 環境変数
+### Environment variables
 
-環境変数は `.zshenv` で `export` します。
+`export` these in `.zshenv`.
 
-| 変数 | 既定値 | 意味 |
+| Variable | Default | Meaning |
 |---|---|---|
-| `SERVANT_STATE_DIR` | `~/.local/state/servant` | 記録を置くディレクトリ。`XDG_STATE_HOME` にも従う |
-| `SERVANT_TMUX_SESSION` | servant が動いている tmux セッション | 新しい window を作り、`%2` の番号を読む tmux セッション |
-| `SERVANT_HANDOFF_PERCENT` | `40` | 引き継ぎを始めるコンテキスト使用率 |
-| `SERVANT_HANDOFF_PROMPT` | 内蔵の文 | 引き継ぎのファイルを書かせる文。`{path}` がファイルのパスに変わる |
-| `SERVANT_HANDOFF_DIR` | 記録のディレクトリの `handoffs` | 引き継ぎのファイルを置くディレクトリ |
-| `SERVANT_CONTEXT_DIR` | 記録のディレクトリの `context` | 使用率の記録を置くディレクトリ |
+| `SERVANT_STATE_DIR` | `~/.local/state/servant` | Directory for the records. `XDG_STATE_HOME` is also respected |
+| `SERVANT_TMUX_SESSION` | The tmux session the servant runs in | The tmux session where new windows are created and where numbers such as `%2` are looked up |
+| `SERVANT_HANDOFF_PERCENT` | `40` | Context usage at which the handoff starts |
+| `SERVANT_HANDOFF_PROMPT` | Built-in text | Prompt that asks for the handoff file. `{path}` is replaced with the path of the file |
+| `SERVANT_HANDOFF_DIR` | `handoffs` in the records directory | Directory for the handoff files |
+| `SERVANT_CONTEXT_DIR` | `context` in the records directory | Directory for the context usage records |
 
-## 記録する内容
+## What is recorded
 
-servant は、送った指示、保存した回答、window の作業の目的を `~/.local/state/servant/servant.db` に残します。`/servant:next` を打つと、servant との直前の会話の写しを `~/.local/state/servant/requests` にファイルで残します。写しは自動では消えません。zsh の入力行については、文字数だけを記録します。入力した文は記録しません。servant が管理する window では、最後に実行したコマンドの先頭 500 文字を tmux の option に残します。
+servant keeps the instructions it sent, the answers it saved, and the purpose of the work in each window in `~/.local/state/servant/servant.db`. When you type `/servant:next`, it also saves a copy of your last exchange with the servant as a file in `~/.local/state/servant/requests`. These copies are not deleted automatically. For the zsh input line, only the number of characters is recorded, never the text you typed. In windows the servant manages, the first 500 characters of the last command run are kept in a tmux option.
 
-## 開発
+## Development
 
 ```sh
 python3 tests/run
 ruff check .
 ```
 
-試験は専用の tmux サーバーで動きます。Claude Code の代わりに `tests/fake/claude` を使うので、利用枠を消費しません。設計の理由は [docs/DESIGN.md](docs/DESIGN.md) にあります。
+The tests run on a dedicated tmux server. They use `tests/fake/claude` in place of Claude Code, so they do not consume your usage limits. The reasons behind the design are in [docs/DESIGN.md](docs/DESIGN.md) (in Japanese).
 
-## ライセンス
+## License
 
 MIT
