@@ -141,7 +141,7 @@ window の Claude Code のコンテキスト使用率が 40% 以上のとき、s
 }
 ```
 
-`servant-context` は、受け取った入力をそのまま次のコマンドに渡します。`servant-context` を置かなければ、servant は引き継ぎをせずに、今の会話へ指示を送ります。
+`servant-context` は、受け取った入力をそのまま次のコマンドに渡します。`servant-context` を置かなければ、servant は引き継ぎをせずに、今の会話へ指示を送ります。tmux のステータスラインにも、使用率は出ません。
 
 ### tmux の表示
 
@@ -155,7 +155,9 @@ export SERVANT_WINDOW_MARK=                             # 記号を付けない
 
 変更は、新しく開いた zsh で servant を起動し直すと反映されます。
 
-記号の位置を自分で決めるには、`tmux.conf` の `window-status-format` と `window-status-current-format` に `#{@servant-mark}` を書きます。`@servant-mark` か `@servant-window` を含む書式に、servant は記号を足しません。以前の README にあった `#{?@servant-window,+,}` を書いたままだと、`SERVANT_WINDOW_MARK` は効きません。
+名前の後ろには、`2:+web/1773(18%)` のように、window の Claude Code のコンテキスト使用率が出ます。使用率を出すには、[コンテキストが埋まったときの引き継ぎ](#コンテキストが埋まったときの引き継ぎ)に書いた `servant-context` が必要です。servant が window を監視している間、使用率は 5 秒ごとに更新されます。会話の最初の回答が届くまでは、使用率は出ません。
+
+記号と使用率の位置を自分で決めるには、`tmux.conf` の `window-status-format` と `window-status-current-format` に `#{@servant-mark}` と `#{@servant-context}` を書きます。`@servant-mark`、`@servant-context`、`@servant-window` のどれかを含む書式に、servant は何も足しません。記号だけを出すには、`#{@servant-mark}` だけを書きます。以前の README にあった `#{?@servant-window,+,}` を書いたままだと、`SERVANT_WINDOW_MARK` は効きません。
 
 ### tmux-resurrect
 

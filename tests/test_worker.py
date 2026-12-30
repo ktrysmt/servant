@@ -326,13 +326,17 @@ class Worker(unittest.TestCase):
         self.assertIn("characters before this are left out", copy.read_text())
         self.assertLess(len(copy.read_text()), 21500)
 
+    def fill(self, percent, tokens=110000):
+        """What the status line of the claude in worker a does when its context is that full."""
+        status = json.dumps({"session_id": self.worker("a")["claude_session"],
+                             "context_window": {"used_percentage": percent, "total_input_tokens": tokens}})
+        p = subprocess.run([ROOT / "bin/servant-context"], input=status, env=self.env, capture_output=True, text=True, timeout=10)
+        self.assertEqual((p.stdout, p.stderr), (status, ""))
+
     def test_a_full_context_is_handed_off(self):
         self.new("a", "--claude", text="long work")
         self.until(lambda: self.worker("a")["state"] == "claude idle")
-        status = json.dumps({"session_id": self.worker("a")["claude_session"],
-                             "context_window": {"used_percentage": 55, "total_input_tokens": 110000}})
-        p = subprocess.run([ROOT / "bin/servant-context"], input=status, env=self.env, capture_output=True, text=True, timeout=10)
-        self.assertEqual((p.stdout, p.stderr), (status, ""))
+        self.fill(55)
         self.assertIn("the context is 55% full", self.w("send", "a", "--to", "claude", text="go on"))
         self.until(lambda: not self.worker("a")["orders"], 60)
         self.until(lambda: "answer to: go on" in self.w("answer", "a"))
@@ -371,7 +375,7 @@ class Worker(unittest.TestCase):
             self.assertEqual(self.shown(pane), f"1:{text}a")
         self.env["SERVANT_WINDOW_MARK"] = ""
         self.w("list")
-        self.assertEqual(self.tmux("show-options", "-w", "-t", pane), "@manual-rename 1\n@servant-window 1\nautomatic-rename off")
+        self.assertEqual(self.shown(pane), "1:a")
         self.w("new", "b", "--dir", str(self.dir / "work"), "--purpose", "test")
         self.assertEqual(self.shown(self.worker("b")["pane"]), "2:b")
         del self.env["SERVANT_WINDOW_MARK"]
@@ -382,14 +386,14 @@ class Worker(unittest.TestCase):
 
     def test_the_mark_follows_the_format_of_the_user(self):
         self.new()
-        pane, mark = self.worker("a")["pane"], "#{@servant-mark}"
+        pane, mark, context = self.worker("a")["pane"], "#{@servant-mark}", "#{@servant-context}"
         for theme, expected in (
-                ("#I:#W#F;", f"#I:{mark}#W#F;"),
-                ("#I ##W #{=5:window_name}", f"#I ##W {mark}#{{=5:window_name}}"),
-                ("#I:#{?#{m:#W,zsh},#(basename (x) #{pane_current_path}),#W}#F", f"#I:{mark}#{{?#{{m:#W,zsh}},#(basename (x) #{{pane_current_path}}),#W}}#F"),
-                ("#[fg=#{?#{m:s*,#W},red,blue}]#I #(echo (#I) #W)", f"#[fg=#{{?#{{m:s*,#W}},red,blue}}]#I {mark}#(echo (#I) #W)"),
-                ("#I window_name", f"{mark}#I window_name"),
-                ("", mark)):
+                ("#I:#W#F;", f"#I:{mark}#W{context}#F;"),
+                ("#I ##W #{=5:window_name}", f"#I ##W {mark}#{{=5:window_name}}{context}"),
+                ("#I:#{?#{m:#W,zsh},#(basename (x) #{pane_current_path}),#W}#F", f"#I:{mark}#{{?#{{m:#W,zsh}},#(basename (x) #{{pane_current_path}}),#W}}{context}#F"),
+                ("#[fg=#{?#{m:s*,#W},red,blue}]#I #(echo (#I) #W)", f"#[fg=#{{?#{{m:s*,#W}},red,blue}}]#I {mark}#(echo (#I) #W){context}"),
+                ("#I window_name", f"{mark}#I window_name{context}"),
+                ("", mark + context)):
             self.tmux("set-option", "-gw", "window-status-format", re.sub(";$", r"\;", theme))
             self.w("list")
             self.assertEqual(self.tmux("show-options", "-wv", "-t", pane, "window-status-format"), expected)
@@ -403,6 +407,49 @@ class Worker(unittest.TestCase):
         self.tmux("set-option", "-w", "-t", pane, "window-status-format", "mine")
         self.w("release", "a")
         self.assertEqual(self.shown(pane), "mine")
+
+    def test_the_status_line_shows_how_full_the_context_is(self):
+        self.new("a", "--claude", text="first")
+        pane = self.worker("a")["pane"]
+        self.assertEqual(self.shown(pane), "1:+a")
+        self.fill(0, 0)  # nothing was said yet
+        self.w("list")
+        self.assertEqual(self.shown(pane), "1:+a")
+        self.fill(17.6)
+        self.assertIn("1:a (w1): claude idle", self.w("watch", "--interval", "0.2"))
+        self.assertEqual((self.shown(pane), self.shown(pane, True)), ("1:+a(18%)", "1:+a(18%)"))
+        self.assertIn("a", self.names())
+        self.assertIn("1:a (w1): claude idle", self.w("read", ":1:+a(18%)"))
+        self.env["SERVANT_WINDOW_MARK"] = ""
+        self.w("list")
+        self.assertEqual(self.shown(pane), "1:a(18%)")
+        self.w("queue", "a", "--to", "claude", "--clear", text="next work")
+        self.w("send", "a", "--queued")
+        self.w("list")
+        self.assertEqual(self.shown(pane), "1:a")  # another conversation
+        self.fill(3)
+        self.w("list")
+        self.assertEqual(self.shown(pane), "1:a(3%)")
+        self.until(lambda: self.worker("a")["state"] == "claude idle")
+        self.w("send", "a", "--to", "claude", text="/exit")
+        self.w("list")
+        self.assertEqual(self.shown(pane), "1:a")
+
+    def test_the_window_shows_the_fuller_of_two_workers_and_release_takes_it_away(self):
+        self.new("a", "--claude", text="first")
+        self.fill(30)
+        pane = self.worker("a")["pane"]
+        mine = self.tmux("split-window", "-P", "-F", "#{pane_id}", "-t", pane)  # the active pane now
+        self.w("list")
+        self.assertEqual(self.shown(mine), "1:+a(30%)")
+        self.w("adopt", mine, "--purpose", "p")
+        self.w("list")
+        self.assertEqual(self.shown(mine), "1:+a(30%)")
+        self.w("release", "w1")
+        self.w("list")
+        self.assertEqual(self.shown(mine), "1:+a")  # only zsh runs in the other one
+        self.w("release", "w2")
+        self.assertEqual(self.tmux("show-options", "-w", "-t", pane), "@manual-rename 1\nautomatic-rename off")
 
     def test_a_window_closed_after_the_last_save_comes_back_as_a_worker(self):
         self.new()

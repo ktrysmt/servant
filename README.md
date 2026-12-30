@@ -141,7 +141,7 @@ When the Claude Code in a window has used 40% or more of its context, the servan
 }
 ```
 
-`servant-context` passes its input through to the next command unchanged. Without `servant-context`, the servant skips the handoff and sends instructions to the current conversation.
+`servant-context` passes its input through to the next command unchanged. Without `servant-context`, the servant skips the handoff and sends instructions to the current conversation, and the tmux status line does not show the context usage.
 
 ### tmux display
 
@@ -155,7 +155,9 @@ export SERVANT_WINDOW_MARK=                             # no mark
 
 The change takes effect when you restart the servant in a newly opened zsh.
 
-To choose where the mark goes, write `#{@servant-mark}` in `window-status-format` and `window-status-current-format` in `tmux.conf`. servant adds no mark to a format that contains `@servant-mark` or `@servant-window`. If you still have `#{?@servant-window,+,}` from an earlier README, `SERVANT_WINDOW_MARK` has no effect.
+After the name, the status line shows how much of its context the Claude Code in the window has used, as in `2:+web/1773(18%)`. This needs `servant-context`, described under [Handoff when the context fills up](#handoff-when-the-context-fills-up). The number is updated every 5 seconds while the servant watches its windows. It is not shown before the first answer of a conversation.
+
+To choose where the mark and the context usage go, write `#{@servant-mark}` and `#{@servant-context}` in `window-status-format` and `window-status-current-format` in `tmux.conf`. servant adds nothing to a format that contains either of them or `@servant-window`. To show the mark without the context usage, write only `#{@servant-mark}`. If you still have `#{?@servant-window,+,}` from an earlier README, `SERVANT_WINDOW_MARK` has no effect.
 
 ### tmux-resurrect
 

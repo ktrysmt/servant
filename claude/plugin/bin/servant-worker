@@ -67,6 +67,7 @@ INSTRUCTIONS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
 WINDOW_MARK = os.environ.get("SERVANT_WINDOW_MARK", "+")  # before the name of a worker's window in the status line; "": none
 STATUS_FORMATS = ("window-status-format", "window-status-current-format")
 SHOW_MARK = "#{@servant-mark}"  # tmux takes nothing in the value of a user option for a format, whatever the user chose
+SHOW_CONTEXT = "#{@servant-context}"  # "(18%)" after the name: how full the context of the worker's claude is
 NAME_WIDTH = 16  # a short name of 3, the slash, and 12 for the work
 SEP = "\x1f"
 NOT_READY, USER_TYPED, UNSURE = 5, 6, 7
@@ -315,7 +316,7 @@ def check_name(name):
 def all_panes():
     fields = ("@servant-id", "pane_id", "session_name", "window_id", "window_index",
               "window_name", "pane_current_command", "pane_current_path", "pane_pid", "pane_tty",
-              "@servant-last", "pid", "start_time", "session_windows", "window_panes")
+              "@servant-last", "pid", "start_time", "session_windows", "window_panes", "@servant-context")
     out = tmux("list-panes", "-a", "-F", SEP.join("#{%s}" % f for f in fields))
     return [dict(zip(fields, line.split(SEP))) for line in out.splitlines()]
 
@@ -538,10 +539,10 @@ def refuse_taken(name):
 
 
 def with_mark(status_format):
-    """The format with SHOW_MARK before the window name, or at its start when it has no name.
-    Never inside #{...} or #(...): the name may be compared there, or be an argument. A name
-    inside #[...] only chooses a style."""
-    ends, start = [], 0  # what closes each open bracket, and where the outermost one is
+    """The format with SHOW_MARK before the window name and SHOW_CONTEXT after it, or at its two
+    ends when it has no name. Never inside #{...} or #(...): the name may be compared there, or be
+    an argument. A name inside #[...] only chooses a style."""
+    ends, start, at = [], 0, None  # what closes each open bracket, where the outermost one is, and where the name is
     for m in re.finditer(r"#[{([]|#[#,:}]|[()}\]]|#W|\bwindow_name\b", status_format):
         token = m[0]
         if token in ("#{", "#(", "#[") or (token == "(" and ends[-1:] == [")"]):
@@ -549,14 +550,16 @@ def with_mark(status_format):
             ends.append({"{": "}", "(": ")", "[": "]"}[token[-1]])
         elif ends and token == ends[-1]:
             ends.pop()
-        elif "]" not in ends and (token == "#W" or (token == "window_name" and ends)):
+        elif at is None and "]" not in ends and (token == "#W" or (token == "window_name" and ends)):
             at = start if ends else m.start()
-            return status_format[:at] + SHOW_MARK + status_format[at:]
-    return SHOW_MARK + status_format
+        if at is not None and not ends:
+            return status_format[:at] + SHOW_MARK + status_format[at:m.end()] + SHOW_CONTEXT + status_format[m.end():]
+    return status_format[:at or 0] + SHOW_MARK + status_format[at or 0:] + SHOW_CONTEXT
 
 
 def show_mark(windows, text=WINDOW_MARK):
-    """Show the text before the names of these windows in the status line; "" takes it away.
+    """Show the text before the names of these windows in the status line, and what show_context()
+    sets after them. None: the windows are no workers any more, take both away.
 
     tmux.conf needs nothing for it: each window gets formats of its own, made from the global
     ones, which stay as they are. sync() calls this every time, since the global ones change with
@@ -579,13 +582,34 @@ def show_mark(windows, text=WINDOW_MARK):
             window, shown, *formats = line.split(SEP)
             if window not in windows:
                 continue
-            if shown != text:
+            if shown != (text or ""):
                 put(window, "@servant-mark", text)
+            if text is None:
+                put(window, "@servant-context", "")
             for option, plain, now in zip(STATUS_FORMATS, shared, formats):
-                wanted = with_mark(plain) if text and "@servant-" not in plain else plain
+                wanted = with_mark(plain) if text is not None and "@servant-" not in plain else plain
                 if now != wanted and (now == plain or SHOW_MARK in now):
                     put(window, option, wanted if wanted != plain else "")
         if changes:
+            tmux(*changes[1:])
+
+
+def show_context(panes, procs):
+    """Set what the status line shows after the names of the workers' windows, "(18%)", or nothing
+    where no claude runs or nothing was said to it yet. `watch` keeps it up to date."""
+    full = {}  # of two workers in one window, the fuller one
+    for pane in panes.values():
+        _, session, _ = foreground(pane, procs)
+        used = usage(session["sessionId"]) if session else None
+        if used and used[1]:
+            full[pane["window_id"]] = max(used[0], full.get(pane["window_id"], 0))
+    changes = []
+    for window, shown in {p["window_id"]: p["@servant-context"] for p in panes.values()}.items():
+        text = f"({full[window]:.0f}%)" if window in full else ""
+        if shown != text:
+            changes.extend((";", "set-option", "-w" if text else "-wu", "-t", window, "@servant-context", *([text] if text else [])))
+    if changes:
+        with contextlib.suppress(Died), contextlib.redirect_stderr(io.StringIO()):  # it is only for the eye
             tmux(*changes[1:])
 
 
@@ -1361,6 +1385,7 @@ def look(con, a, pending):
     """One round of `watch`: the lines to report. pending holds the changes seen only once."""
     reports = []
     panes, procs = sync(con), processes()
+    show_context(panes, procs)
     # Of finished workers too: the window may be closed before the notice is told.
     for n in con.execute("SELECT n.*, w.name FROM notices n JOIN workers w ON w.id = n.worker_id "
                          "WHERE n.told_at IS NULL ORDER BY n.worker_id, n.id").fetchall():
@@ -1740,8 +1765,8 @@ def resolve_window(key):
     elif numbered:
         number, name = numbered[1] or numbered[3], numbered[2] or numbered[4]
         hits = [p for p in panes if p["session_name"] == home and p["window_index"] == number]
-        # The status line shows a worker as "6:+name".
-        if hits and name is not None and hits[0]["window_name"] not in (name, name.removeprefix("+")):
+        # The status line shows a worker as "6:+name(18%)".
+        if hits and name is not None and hits[0]["window_name"] not in (name, re.sub(r"^\+|\(\d+%\)$", "", name)):
             there = [exact(p) for p in panes if p["window_name"] == name]
             die(f"window {number} is {hits[0]['window_name']}, not {name}"
                 + (f"; that name has {', '.join(there)}" if there else ""), 3)
@@ -1926,11 +1951,11 @@ def cmd_release(a):
 
 
 def unmark_window(pane, panes):
-    """For when the worker's pane is one no longer: take the mark off the status line, and return
+    """For when the worker's pane is one no longer: take what is ours off the status line, and return
     more arguments for tmux() that end @servant-window. Nothing while another worker is in the window."""
     if any(p["window_id"] == pane["window_id"] and p is not pane for p in panes.values()):
         return []
-    show_mark({pane["window_id"]}, "")
+    show_mark({pane["window_id"]}, None)
     return [";", "set-option", "-wu", "-t", pane["window_id"], "@servant-window"]
 
 
@@ -2029,6 +2054,7 @@ def unsettled(session):
 
 def snapshot(con, include_finished):
     panes, procs = sync(con), processes()
+    show_context(panes, procs)
     where = "" if include_finished else "WHERE finished_at IS NULL"
     for wid, pane in panes.items():
         note_session(con, wid, pane, procs)
