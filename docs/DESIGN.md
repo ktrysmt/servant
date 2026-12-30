@@ -165,13 +165,17 @@ servant は、自分が動いている tmux セッションにワーカーを作
 - 新しい window は背後に作り、利用者が見ている window を切り替えません。
 - tab の名前の前に `+` を表示し、手動の window と見分けられるようにします。`+` は表示だけのもので、window の名前には含みません。環境変数 `SERVANT_WINDOW_MARK` で、別の文字に変えることも、消すこともできます。
 
-`+` は `servant-worker` が付けるので、利用者は `tmux.conf` を変えずに済みます。
+- tab の名前の後ろに、`2:+web/1773(18%)` のように、ワーカーの `claude` のコンテキスト使用率を表示します。使用率も表示だけのもので、window の名前には含みません。
 
-- `servant-worker` は、ワーカーの window だけに `window-status-format` と `window-status-current-format` を設定します。値は、全体の書式の window の名前の前に `#{@servant-mark}` を足したものです。全体の書式と手動の window の書式は変えません。
+`+` と使用率は `servant-worker` が付けるので、利用者は `tmux.conf` を変えずに済みます。
+
+- `servant-worker` は、ワーカーの window だけに `window-status-format` と `window-status-current-format` を設定します。値は、全体の書式の window の名前の前に `#{@servant-mark}`、後ろに `#{@servant-context}` を足したものです。全体の書式と手動の window の書式は変えません。
 - 記号そのものは、window の user option `@servant-mark` に入れます。tmux は user option の値を書式として展開しないので、`%` や `,` も記号に使えます。
+- 使用率は、`(18%)` の形で window の user option `@servant-context` に入れます。`servant-worker` の `watch` と `list` と `show` が、`bin/servant-context` の書いたファイルを読んで更新します。`servant-worker watch` が動いていない間は、使用率は更新されません。
+- `claude` が動いていないとき、使用率のファイルがないとき、会話の最初の回答がまだないときは、使用率を表示しません。1 つの window に複数のワーカーがあれば、最も大きい使用率を表示します。
 - 書式は、`servant-worker` が台帳と window を突き合わせるたびに確かめます。利用者が `tmux.conf` を読み直したときや、tmux-resurrect が window を復元したときに、付け直すためです。tmux を再起動した後は、servant を起動すると `+` が戻ります。
-- 全体の書式に `@servant-mark` か `@servant-window` があれば、`servant-worker` は書式を設定しません。記号が 2 つ並ぶことを防ぐためです。利用者が window ごとに設定した書式も変えません。
-- `servant-worker release` は、記号と書式を外します。
+- 全体の書式に `@servant-mark`、`@servant-context`、`@servant-window` のどれかがあれば、`servant-worker` は書式を設定しません。記号や使用率が 2 つ並ぶことを防ぐためです。利用者が window ごとに設定した書式も変えません。
+- `servant-worker release` は、記号、使用率、書式を外します。
 
 ## ワーカーの識別と名前
 
