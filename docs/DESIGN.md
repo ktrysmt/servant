@@ -413,17 +413,56 @@ zsh への直接入力は、`servant.plugin.zsh` の `_servant_precmd` が pane 
 
 ## `/servant:new`
 
-`/servant:new @<dir> <prompt>` は、ワーカーの作成、`claude` の起動、prompt の送信をまとめて行います。利用者は、名前や目的を文章で説明せずに済みます。
+`/servant:new [@<dir>] <prompt>` は、ワーカーの作成、`claude` の起動、prompt の送信をまとめて行います。利用者は、名前や目的を文章で説明せずに済みます。
 
 | 決めること | 決め方 |
 |---|---|
-| ディレクトリと prompt | 利用者が打った文字列をそのまま使う |
+| prompt | 利用者が打った文字列をそのまま使う |
+| ディレクトリ | 利用者が打ったパスを使う。パスがなければ「ディレクトリを決める」の手順で決め、作成後に利用者へ報告する |
 | 名前、目的、次にすること | servant が prompt から決め、作成後に利用者へ報告する |
 | prompt が前提にしている会話の内容 | servant がファイルに書いてワーカーに渡し、作成後に利用者へ報告する |
 
 - servant は `servant-worker new --claude` を 1 回だけ実行します。`servant-worker new --claude` は、`claude` が待機中になるのを 20 秒まで待ってから prompt を送ります。
 - `claude` の起動が確認画面で止まると、`servant-worker new --claude` は prompt を送らずに終了コード 5 を返します。window は残ります。利用者が確認画面に答えた後、servant が `servant-worker send` で prompt を送ります。
-- 同じディレクトリを使うワーカーがあり、prompt がファイルの変更を求めるときは、servant は window を作る前に git worktree を提案します。
+
+### ディレクトリを決める
+
+作業の場所を prompt から読み取るのは servant のモデルです。場所をディレクトリに変えるのは `servant-worker locate` です。探し方をコマンドに固定したのは、同じ場所からいつも同じディレクトリを得るためです。
+
+1. `servant-worker locate` が、手元のディレクトリを探します。
+2. 見つからず、利用者が URL か `owner/name` を書いていれば、`servant-worker clone` が `SERVANT_WORKSPACE_DIR` に clone します。
+3. servant が、決まったディレクトリにワーカーを作ります。
+
+| 利用者が書いたもの | `servant-worker locate` の照合 |
+|---|---|
+| パス | あるかどうかだけを調べる。`SERVANT_WORKSPACE_DIR` からの相対パスも使える |
+| URL、`owner/name` | リポジトリの remote の URL と照合する。`origin` が一致するものを優先する |
+| 名前 | ディレクトリの名前と照合する。一致するものがなければ、`origin` のリポジトリの名前と照合する |
+
+- 探す範囲は、台帳にあるワーカーのディレクトリと、`SERVANT_WORKSPACE_DIR` の 2 階層下までです。台帳を使うのは、`SERVANT_WORKSPACE_DIR` の外のリポジトリと、リポジトリの中のディレクトリも名前で見つけるためです。
+- 同じリポジトリの clone と git worktree があれば、clone を選びます。git worktree は、ほかの作業のために作られたものだからです。bare リポジトリを選ぶのは、clone がないときだけです。
+- 候補が複数残ると、`servant-worker locate` は一覧を出力して終了コード 4 を返します。servant は利用者に尋ねます。
+- submodule は候補にしません。親のリポジトリが commit を固定しているためです。
+- owner が分からないリポジトリは clone しません。同じ名前の別のリポジトリを実行する危険があるためです。
+- 手元にある clone は更新しません。ブランチの切り替えと更新は、ワーカーの作業です。
+
+`servant-worker clone` は `git clone --filter=blob:none` を使います。`--depth 1` の clone で `gh pr checkout` を実行すると、git は履歴の大半を取得し、しかも merge-base は得られません。cli/cli（14078 commits）で測った結果は次のとおりです。
+
+| 方法 | clone | `gh pr checkout` | checkout 後の `.git` | merge-base |
+|---|---|---|---|---|
+| `--depth 1` | 4 秒 | 11〜12 秒 | 57〜63 MB | なし |
+| `--filter=blob:none` | 8 秒 | 2〜4 秒 | 30〜32 MB | あり |
+
+- clone は一時的な名前で作り、完成してから名前を変えます。途中で止まった clone を、後で見つけて使わないようにするためです。
+- 同じ名前のディレクトリがあれば、上書きせずに終了します。
+- URL に含まれるパスワードは、git に渡さず、出力もしません。
+- clone した直後の `claude` は、フォルダを信頼するかを尋ねます。親のディレクトリへの信頼は、中にある git リポジトリには及びません。根拠は <https://code.claude.com/docs/en/permissions> です。
+
+### git worktree を使うかどうか
+
+git worktree を使うかどうかは、ワーカーの `claude` が決めます。リポジトリの CLAUDE.md やスキルが git worktree の作り方を指定することがあり、servant はそれらを読まないためです。servant も作ると、git worktree が二重になります。
+
+例外は、別のワーカーが同じ作業ツリーを使っていて、prompt がファイルの変更を求める場合です。servant は `origin/HEAD` から git worktree を作り、その中でワーカーを始めます。作ってよいかは尋ねず、作成後に報告します。`origin/HEAD` にない変更の続きを頼まれたときは、利用者に尋ねます。
 
 ### 会話の前提を渡す
 
@@ -505,6 +544,7 @@ TOTP は利用者だけが入力します。servant とワーカーは TOTP を�
 | 操作 | 利用者の許可 |
 |---|---|
 | ワーカーの作成と命名 | 不要 |
+| 利用者が URL か `owner/name` を書いたリポジトリの clone、`/servant:new` での git worktree の作成 | 不要 |
 | 調査とレビューの指示、続行の指示 | 不要 |
 | 待機中の `claude` の終了と再開 | 不要 |
 | 作業中のプログラムの停止 | 必要 |
@@ -521,6 +561,7 @@ TOTP は利用者だけが入力します。servant とワーカーは TOTP を�
 - servant の質問に `/servant:next` で「1. ok」と答えると、`/clear` した後のワーカーは写しを読み、質問の内容に沿って答えます。単独で理解できる依頼にも、ワーカーは依頼どおりに答えます。
 - `/servant:next` で送った `/greet さっきの合言葉` は、ワーカーが写しを読み終えた後に、コマンドとして動きます。
 - 4 つの `/servant:next` を同時に登録しても、写しは依頼ごとに 1 つずつできます。写しを作れないときも、依頼は登録されます。
+- `/servant:new` にディレクトリを書かないと、servant は名前、略称、PR の URL から場所を読み取ります。手元にないリポジトリは clone します。場所が書かれていないときと、同じ名前のリポジトリが 2 つあるときは、ワーカーを作らずに尋ねます。同じディレクトリを使うワーカーがあれば、git worktree を作ります。ワーカーの `claude` には `tests/fake/claude` を使いました。
 
 ## まだ確かめていないこと
 
@@ -533,6 +574,7 @@ TOTP は利用者だけが入力します。servant とワーカーは TOTP を�
 - aws-vault の中の zsh だけが動いているワーカーへの `/servant:next`
 - push のように許可が必要な依頼を登録する前に、servant が許可を取るかどうか
 - window を閉じる前に、servant が利用者の許可を取るかどうか
+- `/servant:new` で clone した直後に、本物の Claude Code がフォルダの信頼を尋ねるときの動き
 - 本物の Claude Code が動く window を `servant-worker close` で閉じたときの、`SessionEnd` hook の動き。試験は `tests/fake/claude` で行いました。
 
 ## 決まっていないこと

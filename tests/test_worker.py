@@ -1,9 +1,11 @@
 """servant-worker with a tmux server, a zsh and a fake claude of its own. No model runs."""
+import contextlib
 import fcntl
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -604,6 +606,133 @@ worker.main()
         del self.env["SERVANT_CONTEXT_DIR"]
         watch(own)
         self.assertTrue(list((self.state / "zle").iterdir()))
+
+
+class Places(unittest.TestCase):
+    """`locate` and `clone`. The server of the repositories is a directory that git takes for https://example.org."""
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp(prefix="servant-")).resolve()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.space = self.dir / "workspace"
+        self.env = {"PATH": os.environ["PATH"], "HOME": str(self.dir), "SERVANT_STATE_DIR": str(self.dir / "state"), "SERVANT_WORKSPACE_DIR": "",
+                    "GIT_CONFIG_NOSYSTEM": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+        (self.dir / ".gitconfig").write_text(
+            f'[url "file://{self.dir}/server/"]\n\tinsteadOf = https://example.org/\n[user]\n\tname = t\n\temail = t@example.org\n'
+            "[init]\n\tdefaultBranch = main\n[uploadpack]\n\tallowFilter = true\n")
+
+    def git(self, *args):
+        return subprocess.run(["git", *map(str, args)], env=self.env, check=True, capture_output=True, text=True, timeout=20).stdout.strip()
+
+    def repo(self, path, origin=None):
+        self.git("init", "-q", path)
+        self.git("-C", path, "commit", "-q", "--allow-empty", "-m", "first")
+        if origin:
+            self.git("-C", path, "remote", "add", "origin", origin)
+        return path
+
+    def w(self, *args, code=0):
+        # From the python of the tests: the shim of a version manager needs the real HOME.
+        p = subprocess.run([sys.executable, str(WORKER), *args], env=self.env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(p.returncode, code, f"{args}: {p.stdout}{p.stderr}")
+        return p.stdout + p.stderr
+
+    def found(self, place):
+        return Path(self.w("locate", place).partition("\t")[0])
+
+    def had_a_worker(self, path):
+        self.w("locate", "/")
+        self.w("locate", "nothing", code=3)  # makes the ledger
+        with contextlib.closing(sqlite3.connect(self.dir / "state/servant.db")) as con, con:
+            con.execute("INSERT INTO workers (name, dir, origin, purpose, created_at) VALUES ('a', ?, 'servant', 'p', '')", (str(path),))
+
+    def test_a_repository_by_every_way_to_name_it(self):
+        app = self.repo(self.space / "team/app", "git@github.com:Owner/App.git")
+        for place in ("app", "team/app", "owner/app", "https://github.com/owner/app/pull/5#discussion", "github.com/owner/app",
+                      "https://user:secret@github.com/owner/app.git", "ssh://git@github.com/owner/app", str(app), f"{app}/", "~/workspace/team/app"):
+            self.assertEqual(self.found(place), app, place)
+        self.assertIn("\tclone, on branch main\n", self.w("locate", "app"))
+        for place in ("other/app", "https://gitlab.com/owner/app"):
+            self.w("locate", place, code=3)
+        self.assertIn("its owner or URL is needed", self.w("locate", "nowhere", code=3))
+        for place in ("/weekly", "~/nowhere", "two words", ""):
+            self.w("locate", place, code=2)
+
+    def test_the_groups_of_gitlab(self):
+        lib = self.repo(self.space / "lib", "https://gitlab.example.org/a/b/lib.git")
+        self.assertEqual(self.found("https://gitlab.example.org/a/b/lib/-/merge_requests/3"), lib)
+        self.w("locate", "https://gitlab.example.org/a/b", code=3)
+
+    def test_the_directory_under_another_name_and_a_fork(self):
+        mine = self.repo(self.space / "mine", "https://github.com/me/tool")
+        self.git("-C", mine, "remote", "add", "upstream", "https://github.com/them/tool")
+        for place in ("tool", "me/tool", "them/tool"):
+            self.assertEqual(self.found(place), mine)
+        theirs = self.repo(self.space / "theirs", "https://github.com/them/tool")
+        self.assertEqual(self.found("them/tool"), theirs)
+
+    def test_two_of_one_name_are_left_to_the_user(self):
+        for owner in ("one", "two"):
+            self.repo(self.space / owner / "tap", f"https://github.com/{owner}/tap")
+        out = self.w("locate", "tap", code=4)
+        self.assertIn(f"{self.space}/one/tap\tclone", out)
+        self.assertIn(f"{self.space}/two/tap\tclone", out)
+        self.assertEqual(self.found("two/tap"), self.space / "two/tap")
+
+    def test_the_clone_goes_before_its_worktrees(self):
+        app = self.repo(self.space / "app", "https://github.com/owner/app")
+        fix = self.space / "app-fix"
+        self.git("-C", app, "worktree", "add", "-q", fix)
+        self.had_a_worker(fix)
+        self.assertEqual(self.found("owner/app"), app)
+        self.assertEqual(self.found("app"), app)
+        self.assertIn(f"{fix}\tgit worktree, had a worker, on branch app-fix", self.w("locate", "app-fix"))
+
+    def test_a_bare_repository_only_without_a_clone(self):
+        source = self.repo(self.dir / "source")
+        bare = self.space / "app.git"
+        self.git("clone", "-q", "--bare", source, bare)
+        self.git("-C", bare, "remote", "set-url", "origin", "https://github.com/owner/app")
+        self.git("-C", bare, "worktree", "add", "-q", bare / "fix")
+        for place in ("app", "owner/app"):
+            self.assertIn(f"{bare}\tbare repository", self.w("locate", place))
+        clone = self.repo(self.space / "app", "https://github.com/owner/app")
+        self.assertEqual(self.found("owner/app"), clone)
+
+    def test_directories_of_earlier_workers_outside_the_workspace(self):
+        repo = self.repo(self.dir / "notes", "https://github.com/me/notes")
+        part = repo / "deep/er/trading"
+        part.mkdir(parents=True)
+        self.w("locate", "trading", code=3)
+        self.had_a_worker(part)
+        self.assertIn(f"{part}\tdirectory, had a worker", self.w("locate", "trading"))
+        self.assertEqual(self.found("me/notes"), repo)
+        shutil.rmtree(part)
+        self.w("locate", "trading", code=3)
+
+    def test_clone(self):
+        source = self.repo(self.dir / "server/owner/app")
+        (source / "file").write_text("old\n")
+        self.git("-C", source, "add", "file")
+        self.git("-C", source, "commit", "-q", "-m", "second")
+        self.env["SERVANT_WORKSPACE_DIR"] = "~/else where"
+        app = self.dir / "else where/app"
+        self.assertEqual(self.w("clone", "https://user:secret@example.org/owner/app/pull/5"), f"{app}\tcloned now, on branch main\n")
+        self.assertEqual((app / "file").read_text(), "old\n")
+        self.assertEqual(self.git("-C", app, "rev-list", "--count", "HEAD"), "2")
+        self.assertEqual(self.git("-C", app, "config", "remote.origin.url"), "https://example.org/owner/app")
+        self.assertEqual(self.git("-C", app, "config", "remote.origin.partialclonefilter"), "blob:none")
+        self.assertEqual(self.w("clone", "https://example.org/owner/app"), f"{app}\tclone, on branch main\n")  # not a second time
+        self.assertEqual([p.name for p in app.parent.iterdir()], ["app"])
+
+    def test_clone_leaves_what_is_there_alone(self):
+        self.repo(self.dir / "server/owner/app")
+        (self.space / "app").mkdir(parents=True)
+        (self.space / "app/mine").write_text("x")
+        self.assertIn("is there already", self.w("clone", "https://example.org/owner/app", code=1))
+        self.assertIn("nothing cloned, git clone", self.w("clone", "https://example.org/owner/none", code=1))
+        for place in ("app", "--upload-pack=x/y", "https://example.org/../..", "ext::sh -c x"):
+            self.w("clone", *(["--"] if place[0] == "-" else []), place, code=2)
+        self.assertEqual([str(p.relative_to(self.space)) for p in sorted(self.space.rglob("*"))], ["app", "app/mine"])
 
 
 class Instructions(unittest.TestCase):

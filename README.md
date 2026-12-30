@@ -104,11 +104,14 @@ When talking to the servant, you can use the following forms as well as ordinary
 | `Have %2 fix the tests too` | Sends the instruction to window 2. The servant manages window 2 from then on |
 | `Close %2` | Closes window 2, if the servant manages it |
 | `/servant:new @~/src/app Fix the tests` | Starts Claude Code in a new window and sends the request verbatim |
+| `/servant:new Fix the tests of owner/app` | Finds the directory first. A repository that is not on this machine is cloned |
 | `/servant:next %2 Now fix the README` | Waits for window 2 to finish its work, runs `/clear`, then sends the request |
 
 The servant saves the full text of the last answer before it runs `/clear` and before it closes a window running Claude Code. You can ask it to "write that last answer to a file" or "reopen the previous conversation".
 
 The servant does not close a window that is busy, holds a half-written prompt, or has a request waiting to be sent. When it closes a window running only zsh, the screen contents are lost.
+
+Without a directory, the servant takes the place of the work from your request: a URL, `owner/name`, or a name. It looks at the directories of earlier windows, then two levels deep in `SERVANT_WORKSPACE_DIR`. It asks you when several directories match, or when a repository is missing and you gave no owner. A clone has the whole history, but old file contents are fetched only when needed (`--filter=blob:none`).
 
 ## Permissions
 
@@ -170,6 +173,7 @@ set -g @resurrect-hook-post-restore-all '~/.local/share/sheldon/repos/github.com
 | Variable | Default | Meaning |
 |---|---|---|
 | `SERVANT_STATE_DIR` | `~/.local/state/servant` | Directory for the records. `XDG_STATE_HOME` is also respected |
+| `SERVANT_WORKSPACE_DIR` | `~/workspace` | Where `/servant:new` looks for repositories and clones them. Empty means the default |
 | `SERVANT_TMUX_SESSION` | The tmux session the servant runs in | The tmux session where new windows are created and where numbers such as `%2` are looked up |
 | `SERVANT_WINDOW_MARK` | `+` | Mark before the name of each window the servant manages. Empty for no mark |
 | `SERVANT_HANDOFF_PERCENT` | `40` | Context usage at which the handoff starts |
