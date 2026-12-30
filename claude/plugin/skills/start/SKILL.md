@@ -52,6 +52,8 @@ number in the tmux status line. `<window>` can also be a window of the user's.
 | `W restore <n> <name>` | Continue the conversation of the stored answer `<n>` in a new window |
 | `W show <worker>` | One worker, with its waiting orders in full and its last 20 events |
 | `W new <name> --dir <dir> --purpose <text> [--url <url>] [--next <text>] [--claude [--report]]` | Create a window in the background and record it. With `--claude`, also start Claude Code there and send it the text on standard input |
+| `W locate <place>` | The directory that a path, a URL, `owner/name` or a name means, and what it is. Changes nothing |
+| `W clone <URL or owner/name>` | Clone a repository that is not on this machine into the user's workspace |
 | `W adopt <window> --purpose <text> [--url <url>] [--next <text>]` | Start managing a window the user made |
 | `W send <window> --to claude\|zsh [--start\|--resume] [--report] [--adopt <purpose>] [--purpose <text>] [--next <text>] [--url <url>] [--profile <profile>] [--after-user-input]` | Type the text on standard input into the worker and submit it, starting claude first and updating the record if asked. See "Sending" |
 | `W queue <worker> --to claude\|zsh [--clear] [--report] [--replace <order>]` | Keep the text on standard input as an order to send later. See "Orders for later" |
@@ -63,13 +65,13 @@ number in the tmux status line. `<window>` can also be a window of the user's.
 | `W set <worker> [--purpose] [--url] [--next] [--name] [--report\|--no-report]` | Update the record; `--name` also renames the window |
 | `W finish <worker>` | Close the record of a worker in state `no window`. Prints the waiting orders, which are dropped. Not needed after the user closes a window: see "Closed windows" |
 
-Exit status: 0 done, 1 failed, 2 bad arguments, 3 no such worker, window or
+Exit status: 0 done, 1 failed, 2 bad arguments, 3 no such worker, window, repository or
 waiting order, 4 name in use or ambiguous. On 4, show the user the windows that matched and ask
 which one they mean, or for `W new`, whether to use another name. `W send` adds 5, 6 and 7,
 and so does `W new --claude`, which has then created the worker: go on with `W send`. `W close`
 adds 5: nothing was closed.
 
-The user can also type `/servant:new @<dir> <prompt>`, which carries its own instructions, and
+The user can also type `/servant:new [@<dir>] <prompt>`, which carries its own instructions, and
 `/servant:next %<number> <prompt>`, which a hook handles without you. See "Orders that go out by
 themselves".
 
@@ -398,6 +400,8 @@ or finish it. For an order that waits for an idle worker, go on as in "Orders fo
 
 ## While working
 
+- To create a worker for a place that the user named without its path, find the directory as in "Find
+  the directory" in `${CLAUDE_SKILL_DIR}/../new/SKILL.md`.
 - Work that changes files needs a directory no other worker uses. Check
   `W list --dirs`; if one has the same directory, propose a
   separate git worktree first.

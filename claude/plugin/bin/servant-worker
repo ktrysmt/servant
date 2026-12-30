@@ -24,7 +24,10 @@ Two things come from the hooks of servant.plugin.zsh in the zsh of each pane: wh
 input line is empty, and how the last command of a worker ended. How full a context is comes
 from bin/servant-context; without that, no order gets a handoff.
 
-Exit status: 0 done, 1 failed, 2 bad arguments, 3 no such worker, window or
+`locate` finds the directory for a new worker, and `clone` makes one for a repository that is not
+on this machine. No other command here touches a repository.
+
+Exit status: 0 done, 1 failed, 2 bad arguments, 3 no such worker, window, repository or
 waiting order, 4 name in use or ambiguous. `close` only: 5 not closed, something is in the way.
 `send` and `new --claude` only: 5 the text was not typed, the worker is not ready; 6 not
 typed, the user has typed there; 7 typed, but look at the screen. On 5, 6 and 7
@@ -42,6 +45,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import traceback
 import unicodedata
@@ -57,6 +61,7 @@ LOAD_PLUGIN = f"source {shlex.quote(str(ROOT / 'servant.plugin.zsh'))}"  # for t
 SESSIONS = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "sessions"
 HANDOFFS = Path(os.environ.get("SERVANT_HANDOFF_DIR") or STATE / "handoffs")
 CONTEXT = Path(os.environ.get("SERVANT_CONTEXT_DIR") or STATE / "context")  # written by bin/servant-context
+WORKSPACE = Path(os.path.expanduser(os.environ.get("SERVANT_WORKSPACE_DIR") or "~/workspace"))  # where `locate` looks and `clone` writes
 LINES = STATE / "zle"  # written by servant.plugin.zsh: characters in the input line of each zsh
 INSTRUCTIONS = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "servant" / "instructions.md"
 WINDOW_MARK = os.environ.get("SERVANT_WINDOW_MARK", "+")  # before the name of a worker's window in the status line; "": none
@@ -1455,6 +1460,150 @@ def cmd_new(a):
         send(window["pane_id"], text, "claude", changes={"report": int(a.report)})
 
 
+def repository(text):
+    """(host, path, URL to clone from) of the repository that a URL or owner/name means, also the URL
+    of a page in it such as a pull request, or None. The URL never has a password in it."""
+    if re.fullmatch(r"[A-Za-z0-9][\w-]*/[\w.-]+", text):
+        text = f"https://github.com/{text}"
+    m = re.fullmatch(r"(?:(https?|ssh|git)://)?(?:([\w.-]+)(?::[^@/]*)?@)?([A-Za-z0-9][\w.-]*)(:\d+(?=/))?([:/])([^?#\s]+)\S*", text)
+    if not m:
+        return None
+    scheme, user, host, port, separator, path = m.groups()
+    if not scheme and separator == "/" and "." not in host:
+        return None
+    ssh = scheme == "ssh" or (not scheme and separator == ":")
+    path, deeper, _ = path.strip("/").partition("/-/")  # GitLab: a page in the repository
+    if not (deeper or path.endswith(".git") or "gitlab" in host):  # GitLab has groups in groups
+        path = "/".join(path.split("/")[:2])
+    path = path.removesuffix(".git")
+    if "/" not in path or not all(re.fullmatch(r"[\w.~][\w.~-]*", part) and part.strip(".") for part in path.split("/")):
+        return None
+    url = f"ssh://{user or 'git'}@{host}{port or ''}/{path}.git" if ssh else f"https://{host}{port or ''}/{path}"
+    return host.lower(), path.lower(), url
+
+
+def git(directory, *args):
+    """The output lines of a git command that changes nothing, or [] when it fails."""
+    p = subprocess.run(["git", "-C", str(directory), *args], capture_output=True, text=True, timeout=10)
+    return p.stdout.splitlines() if p.returncode == 0 else []
+
+
+def is_repository(directory):
+    """Whether it is the top of a clone or a linked worktree, or a bare repository. Not a submodule."""
+    dot = directory / ".git"
+    if dot.is_file():
+        return "/modules/" not in dot.read_text(errors="replace")
+    return dot.is_dir() or ((directory / "HEAD").is_file() and (directory / "objects").is_dir() and (directory / "refs").is_dir())
+
+
+def known_directories():
+    """(directories, those of them that a worker had): of every worker so far, with the repository
+    around each, and two levels of WORKSPACE."""
+    with ledger() as con:
+        used = [Path(r["dir"]) for r in con.execute("SELECT dir FROM workers GROUP BY dir ORDER BY max(id) DESC")]
+    used = [d for d in used if d.is_dir()]
+    found = dict.fromkeys(used)
+    for d in used:
+        found.update(dict.fromkeys([p for p in (d, *d.parents) if is_repository(p)][:1]))
+    level = [WORKSPACE.resolve()]
+    for _ in range(2):
+        below = []
+        for d in level:
+            with contextlib.suppress(OSError):
+                below += sorted(p.resolve() for p in d.iterdir() if p.is_dir() and not p.name.startswith("."))
+        found.update(dict.fromkeys(below))
+        level = below
+    return list(found), set(used)
+
+
+def remotes(directory):
+    """{name of the remote: (host, path)}"""
+    lines = (line.split(None, 1) for line in git(directory, "config", "--get-regexp", r"^remote\..*\.url$"))
+    return {key[len("remote."):-len(".url")]: r[:2] for key, url in lines if (r := repository(url))}
+
+
+def kind_of(directory):
+    if not is_repository(directory):
+        return "directory"
+    if git(directory, "rev-parse", "--is-bare-repository") == ["true"]:
+        return "bare repository"
+    own, shared = git(directory, "rev-parse", "--git-dir", "--git-common-dir") or ("", "")
+    return "clone" if (directory / own).resolve() == (directory / shared).resolve() else "git worktree"
+
+
+def search(text):
+    """[(directory, what is known of it)] that the text means: a repository as for repository(), or a name."""
+    directories, used = known_directories()
+    wanted, name = repository(text), text.lower()
+    if wanted:
+        having = [(d, remotes(d)) for d in directories if is_repository(d)]
+        hits = ([d for d, r in having if r.get("origin") == wanted[:2]]
+                or [d for d, r in having if wanted[:2] in r.values()])  # a clone of a fork
+    else:
+        hits = [d for d in directories if d.name.lower().removesuffix(".git") == name
+                and (d in used or d.parent == WORKSPACE.resolve() or is_repository(d))]
+        hits = hits or [d for d in directories if is_repository(d) and remotes(d).get("origin", ("", ""))[1].rpartition("/")[2] == name]
+    kinds = {d: kind_of(d) for d in hits}
+    # Work starts in the clone, not in a worktree that somebody made of it for other work.
+    best = next((k for k in ("clone", "bare repository", "git worktree") if k in kinds.values()), None)
+    return [(d, kinds[d] + (", had a worker" if d in used else "")) for d in hits if kinds[d] in (best, "directory")]
+
+
+def print_directories(found, text):
+    lines = []
+    for d, what in found:
+        branch = git(d, "symbolic-ref", "--short", "HEAD")
+        lines.append(f"{d}\t{what}" + (f", on branch {branch[0]}" if branch else ", no branch checked out" if git(d, "rev-parse", "HEAD") else ""))
+    if len(found) > 1:
+        die(f"{text} may be one of these:\n" + "\n".join(lines), 4)
+    print(lines[0])
+
+
+def cmd_locate(a):
+    """The directory that the user means by a path, a URL, owner/name or a name. Changes nothing."""
+    text = a.place if a.place == "/" else a.place.rstrip("/")
+    if text.startswith(("/", "~", "./", "../")) or text in (".", ".."):
+        path = Path(os.path.expanduser(text))
+        if not path.is_dir():
+            die(f"no such directory: {path}", 2)
+        return print_directories([(path.resolve(), kind_of(path.resolve()))], text)
+    if not text or any(c.isspace() for c in text):
+        die(f"not a path, a URL, owner/name or a name: {a.place!r}", 2)
+    if "/" in text and (below := WORKSPACE / text).is_dir():
+        return print_directories([(below.resolve(), kind_of(below.resolve()))], text)
+    found = search(text)
+    if not found:
+        die(f"{text} is not on this machine, as far as the directories of workers and {WORKSPACE} show"
+            + ("" if repository(text) else "; to clone it, its owner or URL is needed"), 3)
+    print_directories(found, text)
+
+
+def cmd_clone(a):
+    """Clone a repository into WORKSPACE, unless it is on this machine already."""
+    if not (wanted := repository(a.repository)):
+        die(f"not a URL of a repository or owner/name: {a.repository!r}", 2)
+    if found := search(a.repository):
+        return print_directories(found, a.repository)
+    url = wanted[2]
+    target = WORKSPACE / url.rpartition("/")[2].removesuffix(".git")
+    if os.path.lexists(target):
+        die(f"nothing cloned, {target} is there already and is no clone of {url}")
+    WORKSPACE.mkdir(parents=True, exist_ok=True)
+    # Under another name until it is complete: a clone that is cut off must not be found later.
+    with tempfile.TemporaryDirectory(prefix=".servant-clone-", dir=WORKSPACE) as part:
+        # The whole history without old file contents, which git fetches when it needs them. A shallow
+        # clone would lack the merge base that the diff of a pull request starts from.
+        p = subprocess.run(["git", "clone", "--quiet", "--filter=blob:none", "--", url, f"{part}/clone"],
+                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        if p.returncode != 0:
+            die(f"nothing cloned, git clone {url}: {p.stderr.strip()}")
+        try:
+            os.rename(f"{part}/clone", target)
+        except OSError as e:
+            die(f"nothing cloned: {e}")
+    print_directories([(target.resolve(), "cloned now")], url)
+
+
 def startup(session):
     """More arguments for new-window. Started by bin/servant: the user's .zshrc may not load
     servant.plugin.zsh, so the new zsh does it by way of zdotdir/.zshenv."""
@@ -2005,6 +2154,12 @@ def main():
                    help="start Claude Code in it and send it the text on standard input")
     s.add_argument("--report", action="store_true", help="the user reads the result in the window")
     s.set_defaults(f=cmd_new)
+    s = sub.add_parser("locate", help="print the directory that a path, a URL, owner/name or a name means, changing nothing")
+    s.add_argument("place")
+    s.set_defaults(f=cmd_locate)
+    s = sub.add_parser("clone", help=f"clone a repository into {WORKSPACE}, unless it is on this machine".replace("%", "%%"))
+    s.add_argument("repository", help="its URL, the URL of a page in it, or owner/name for GitHub")
+    s.set_defaults(f=cmd_clone)
     s = sub.add_parser("adopt", help="manage a window the user made")
     s.add_argument("window", help=":<window number>, :<window number>:<name> or the window's name")
     s.add_argument("--purpose", required=True)

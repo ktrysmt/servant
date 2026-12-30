@@ -104,11 +104,14 @@ servant との会話では、普段の文のほかに次の書き方を使えま
 | `%2 でテストも直して` | window 2 に指示を送る。以後、servant が window 2 を管理する |
 | `%2 を閉じて` | servant が管理する window 2 を閉じる |
 | `/servant:new @~/src/app テストを直して` | 新しい window で Claude Code を起動し、依頼を原文のまま送る |
+| `/servant:new owner/app のテストを直して` | 先にディレクトリを探す。手元にないリポジトリは clone する |
 | `/servant:next %2 次は README を直して` | window 2 の作業が終わるのを待ち、`/clear` してから依頼を送る |
 
 `/clear` の前と、Claude Code が動く window を閉じる前に、最後の回答の全文を保存します。「さっきの回答をファイルに出して」や「前の会話を開き直して」と頼めます。
 
 servant は、作業中の window、書きかけの文がある window、送信待ちの依頼がある window を閉じません。zsh だけが動いている window を閉じると、画面の内容は残りません。
+
+ディレクトリを書かなければ、servant は作業の場所を依頼の文から読み取ります。場所は、URL、`owner/name`、名前のどれかで書きます。servant は、以前の window のディレクトリと、`SERVANT_WORKSPACE_DIR` の 2 階層下までを探します。候補が複数あるときと、手元にないリポジトリの owner が分からないときは、利用者に尋ねます。clone には全履歴が入ります。過去のファイルの中身は、必要になったときに取得します（`--filter=blob:none`）。
 
 ## 許可の範囲
 
@@ -170,6 +173,7 @@ set -g @resurrect-hook-post-restore-all '~/.local/share/sheldon/repos/github.com
 | 変数 | 既定値 | 意味 |
 |---|---|---|
 | `SERVANT_STATE_DIR` | `~/.local/state/servant` | 記録を置くディレクトリ。`XDG_STATE_HOME` にも従う |
+| `SERVANT_WORKSPACE_DIR` | `~/workspace` | `/servant:new` がリポジトリを探し、clone するディレクトリ。空にすると既定値を使う |
 | `SERVANT_TMUX_SESSION` | servant が動いている tmux セッション | 新しい window を作り、`%2` の番号を読む tmux セッション |
 | `SERVANT_WINDOW_MARK` | `+` | servant が管理する window の名前の前に出す記号。空にすると出さない |
 | `SERVANT_HANDOFF_PERCENT` | `40` | 引き継ぎを始めるコンテキスト使用率 |
